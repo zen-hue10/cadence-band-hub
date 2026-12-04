@@ -18,18 +18,30 @@ async function CadenceDataLoader() {
     return <AuthSessionBridge />;
   }
 
-  const { data: profile } = await supabase
+  let { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', user.id)
-    .single();
+    .maybeSingle();
 
   if (!profile) {
-    return (
-      <AuthSessionBridge
-        forceSignOutError={`Signed in as ${user.email}, but no profile exists yet. Add ${user.email} to allowed_emails and profiles.`}
-      />
+    const { data: syncedProfiles, error: syncError } = await supabase.rpc(
+      'sync_my_profile'
     );
+    if (Array.isArray(syncedProfiles) && syncedProfiles.length > 0) {
+      profile = syncedProfiles[0];
+      profileError = null;
+    } else if (syncError) {
+      profileError = syncError;
+    }
+  }
+
+  if (!profile) {
+    const reason = profileError
+      ? `Profile lookup error (${profileError.code ?? 'DB'}): ${profileError.message}`
+      : `Signed in as ${user.email} (ID: ${user.id}), but no matching row was found in allowed_emails or profiles.`;
+
+    return <AuthSessionBridge forceSignOutError={reason} />;
   }
 
   const typedProfile = profile as Profile;
