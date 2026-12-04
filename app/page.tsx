@@ -2,10 +2,10 @@ import { Suspense } from 'react';
 import { createClient } from '@/lib/supabase/server';
 import AuthSessionBridge from '@/components/AuthSessionBridge';
 import CadenceWorkspace, {
+  type AllowedEmailEntry,
   type Piece,
   type PracticeLog,
   type Profile,
-  type RosterEntry,
 } from '@/components/CadenceWorkspace';
 
 async function CadenceDataLoader() {
@@ -26,13 +26,13 @@ async function CadenceDataLoader() {
 
   if (!profile) {
     return (
-      <AuthSessionBridge forceSignOutError="Access denied: Your email is not on the invited band roster." />
+      <AuthSessionBridge forceSignOutError="Invite-only: ask your Band EXCO to add your email to the roster." />
     );
   }
 
   const typedProfile = profile as Profile;
 
-  const [{ data: pieces }, { data: logs }, { data: roster }] =
+  const [{ data: pieces }, { data: logs }, { data: allowlist }] =
     await Promise.all([
       supabase.from('pieces').select('*').eq('status', 'active'),
       supabase
@@ -43,10 +43,10 @@ async function CadenceDataLoader() {
         .limit(5),
       typedProfile.role === 'exco'
         ? supabase
-            .from('band_roster')
+            .from('allowed_emails')
             .select('*')
             .order('created_at', { ascending: false })
-        : Promise.resolve({ data: [] as RosterEntry[] }),
+        : Promise.resolve({ data: [] as AllowedEmailEntry[] }),
     ]);
 
   return (
@@ -54,7 +54,7 @@ async function CadenceDataLoader() {
       profile={typedProfile}
       pieces={(pieces ?? []) as Piece[]}
       initialLogs={(logs ?? []) as PracticeLog[]}
-      initialRoster={(roster ?? []) as RosterEntry[]}
+      initialAllowlist={(allowlist ?? []) as AllowedEmailEntry[]}
     />
   );
 }
