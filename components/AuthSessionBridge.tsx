@@ -39,12 +39,20 @@ export default function AuthSessionBridge({
       return;
     }
 
-    const hasHashToken = window.location.hash.includes('access_token');
+    const hasOAuthParams =
+      searchParams.has('code') ||
+      hashParams.has('access_token') ||
+      hashParams.has('refresh_token');
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session) {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (
+        session &&
+        (event === 'SIGNED_IN' ||
+          event === 'INITIAL_SESSION' ||
+          event === 'TOKEN_REFRESHED')
+      ) {
         router.refresh();
       }
     });
@@ -52,16 +60,16 @@ export default function AuthSessionBridge({
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (session) {
         router.refresh();
-      } else if (!hasHashToken) {
+      } else if (!hasOAuthParams) {
         router.replace('/login');
       }
     });
 
     const fallbackTimer = setTimeout(() => {
       router.replace(
-        '/login?error=Sign-in+session+did+not+complete.+Please+try+again.'
+        '/login?error=Sign-in+timed+out.+Check+that+your+email+is+on+the+band+roster+and+try+again.'
       );
-    }, 4000);
+    }, 4500);
 
     return () => {
       clearTimeout(fallbackTimer);
