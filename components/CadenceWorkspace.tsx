@@ -1,184 +1,218 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 
+export type BandRole = 'member' | 'section_leader' | 'exco';
+
 export interface Profile {
   id: string;
+  email: string;
+  full_name: string | null;
+  instrument: string | null;
+  section: string | null;
+  role: BandRole;
+}
+
+export interface RosterEntry {
+  email: string;
   full_name: string;
-  role: 'member' | 'section_leader' | 'exco' | 'alumni';
-  section: 'Woodwinds' | 'Brass' | 'Percussion';
-  instrument: string;
-  exco_title: string | null;
-  streak_count: number;
+  instrument: string | null;
+  section: string | null;
+  role: BandRole;
 }
 
 export interface Piece {
   id: string;
   title: string;
-  composer: string;
-  target_bpm: number | null;
-  weekly_focus_range: string | null;
+  composer: string | null;
+  status: string;
 }
 
 export interface PracticeLog {
   id: string;
-  agenda: string;
+  member_id: string;
+  piece_id: string | null;
   duration_minutes: number;
-  feel: string;
-  next_focus: string | null;
-  practiced_on: string;
+  notes: string | null;
+  ai_feedback?: string | null;
+  created_at: string;
 }
+
+interface CadenceWorkspaceProps {
+  profile: Profile;
+  pieces: Piece[];
+  initialLogs: PracticeLog[];
+  initialRoster: RosterEntry[];
+}
+
+const ROLE_LABELS: Record<BandRole, string> = {
+  member: 'Member',
+  section_leader: 'Section Leader',
+  exco: 'EXCO',
+};
 
 export default function CadenceWorkspace({
   profile,
   pieces,
   initialLogs,
-}: {
-  profile: Profile;
-  pieces: Piece[];
-  initialLogs: PracticeLog[];
-}) {
+  initialRoster,
+}: CadenceWorkspaceProps) {
   const router = useRouter();
-  const supabase = createClient();
-
-  // Metronome state
-  const [bpm, setBpm] = useState(108);
-  const [metroRunning, setMetroRunning] = useState(false);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-
-  // Practice timer & log state
-  const [seconds, setSeconds] = useState(0);
-  const [timerRunning, setTimerRunning] = useState(false);
-  const [agenda, setAgenda] = useState('');
-  const [feel, setFeel] = useState('Steady Progress');
-  const [nextFocus, setNextFocus] = useState('');
-  const [savingLog, setSavingLog] = useState(false);
-
-  // Gemini AI Practice Coach state
-  const [selectedPiece, setSelectedPiece] = useState(
-    pieces[0]?.title ?? 'Concert Repertoire'
+  const [logs, setLogs] = useState<PracticeLog[]>(initialLogs);
+  const [selectedPieceId, setSelectedPieceId] = useState<string>(
+    pieces[0]?.id ?? ''
   );
-  const [question, setQuestion] = useState('');
-  const [aiAdvice, setAiAdvice] = useState<string | null>(null);
-  const [aiLoading, setAiLoading] = useState(false);
+  const [durationMinutes, setDurationMinutes] = useState<number>(30);
+  const [notes, setNotes] = useState<string>('');
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!timerRunning) return;
-    const id = setInterval(() => setSeconds((s) => s + 1), 1000);
-    return () => clearInterval(id);
-  }, [timerRunning]);
+  // EXCO Roster Management state
+  const [roster, setRoster] = useState<RosterEntry[]>(initialRoster);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteInstrument, setInviteInstrument] = useState('');
+  const [inviteSection, setInviteSection] = useState('');
+  const [inviteRole, setInviteRole] = useState<BandRole>('member');
+  const [rosterBusy, setRosterBusy] = useState(false);
+  const [rosterMsg, setRosterMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!metroRunning) return;
-    const AudioContextClass =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    if (!audioCtxRef.current) {
-      audioCtxRef.current = new AudioContextClass();
-    }
-    const ctx = audioCtxRef.current;
-
-    const click = () => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.frequency.value = 880;
-      gain.gain.setValueAtTime(0.15, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.05);
-    };
-
-    click();
-    const interval = setInterval(click, (60 / bpm) * 1000);
-    return () => clearInterval(interval);
-  }, [metroRunning, bpm]);
-
-  async function handleSaveLog(e: React.FormEvent) {
-    e.preventDefault();
-    if (!agenda.trim()) return;
-    setSavingLog(true);
-    const minutes = Math.max(1, Math.round(seconds / 60));
-
-    await supabase.from('practice_logs').insert({
-      member_id: profile.id,
-      duration_minutes: minutes,
-      agenda: agenda.trim(),
-      feel,
-      next_focus: nextFocus.trim() || null,
-    });
-
-    setSeconds(0);
-    setTimerRunning(false);
-    setAgenda('');
-    setNextFocus('');
-    setSavingLog(false);
+  async function handleSignOut() {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    router.push('/login');
     router.refresh();
   }
 
-  async function handleAskCoach(e: React.FormEvent) {
+  async function handleLogPractice(e: React.FormEvent) {
     e.preventDefault();
-    if (!question.trim()) return;
-    setAiLoading(true);
-    setAiAdvice(null);
+    setSubmitting(true);
+    setError(null);
 
-    const res = await fetch('/api/ai/practice-coach', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        pieceTitle: selectedPiece,
-        instrument: profile.instrument,
-        question,
-      }),
-    });
+    const supabase = createClient();
+    const { data, error: insertError } = await supabase
+      .from('practice_logs')
+      .insert({
+        member_id: profile.id,
+        piece_id: selectedPieceId || null,
+        duration_minutes: durationMinutes,
+        notes: notes.trim() || null,
+      })
+      .select()
+      .single();
 
-    const data = await res.json();
-    setAiAdvice(data.advice ?? data.error ?? 'Could not generate plan.');
-    setAiLoading(false);
+    if (insertError) {
+      setError(insertError.message);
+      setSubmitting(false);
+      return;
+    }
+
+    if (data) {
+      setLogs((prev) => [data as PracticeLog, ...prev]);
+      setNotes('');
+    }
+    setSubmitting(false);
   }
 
-  async function handleSignOut() {
-    await supabase.auth.signOut();
-    router.push('/login');
+  async function handleInviteMember(e: React.FormEvent) {
+    e.preventDefault();
+    setRosterBusy(true);
+    setRosterMsg(null);
+
+    const supabase = createClient();
+    const normalizedEmail = inviteEmail.trim().toLowerCase();
+
+    const { data, error: rosterError } = await supabase
+      .from('band_roster')
+      .upsert({
+        email: normalizedEmail,
+        full_name: inviteName.trim(),
+        instrument: inviteInstrument.trim() || null,
+        section: inviteSection.trim() || null,
+        role: inviteRole,
+      })
+      .select()
+      .single();
+
+    if (rosterError) {
+      setRosterMsg(`Error: ${rosterError.message}`);
+      setRosterBusy(false);
+      return;
+    }
+
+    // Also sync role immediately if the user already has an active profile
+    await supabase
+      .from('profiles')
+      .update({
+        role: inviteRole,
+        instrument: inviteInstrument.trim() || null,
+        section: inviteSection.trim() || null,
+      })
+      .eq('email', normalizedEmail);
+
+    if (data) {
+      const entry = data as RosterEntry;
+      setRoster((prev) => [
+        entry,
+        ...prev.filter((r) => r.email !== entry.email),
+      ]);
+      setInviteEmail('');
+      setInviteName('');
+      setInviteInstrument('');
+      setInviteSection('');
+      setInviteRole('member');
+      setRosterMsg(`Added ${entry.full_name} (${ROLE_LABELS[entry.role]}) to roster.`);
+    }
+    setRosterBusy(false);
   }
 
-  const roleBadge =
-    profile.role === 'exco'
-      ? `EXCO (${profile.exco_title ?? 'Oversight'}) · Viewer`
-      : profile.role === 'section_leader'
-        ? `${profile.section} SL · Section Editor`
-        : `${profile.section} · Member`;
+  async function handleChangeRole(email: string, newRole: BandRole) {
+    const supabase = createClient();
+    await supabase
+      .from('band_roster')
+      .update({ role: newRole })
+      .eq('email', email);
+    await supabase
+      .from('profiles')
+      .update({ role: newRole })
+      .eq('email', email);
 
-  const formattedTime = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(
-    seconds % 60
-  ).padStart(2, '0')}`;
+    setRoster((prev) =>
+      prev.map((item) => (item.email === email ? { ...item, role: newRole } : item))
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-[#1E293B]">
-      <header className="border-b border-[#E2E0D8] bg-white px-6 py-4">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4">
+      <header className="border-b border-[#E2E0D8] bg-white">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
           <div>
-            <h1 className="text-xl font-bold text-[#1B365D]">
-              Cadence · Symphonic Band Hub
-            </h1>
-            <p className="text-xs text-slate-600">
-              {profile.full_name} · {profile.instrument}
+            <p className="text-xs font-semibold uppercase tracking-widest text-[#1B365D]">
+              Symphonic Band Hub
             </p>
+            <h1 className="text-xl font-bold text-[#1B365D]">
+              Cadence Practice Room
+            </h1>
           </div>
-          <div className="flex items-center gap-3">
-            <span className="rounded-full bg-[#1B365D]/10 px-3 py-1 text-xs font-semibold text-[#1B365D]">
-              {roleBadge}
-            </span>
-            <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">
-              Streak: {profile.streak_count}d
-            </span>
+          <div className="flex items-center gap-4">
+            <div className="text-right text-xs">
+              <div className="flex items-center justify-end gap-2">
+                <p className="font-semibold text-[#1E293B]">
+                  {profile.full_name || profile.email}
+                </p>
+                <span className="rounded-full bg-[#1B365D] px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                  {ROLE_LABELS[profile.role] ?? 'Member'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-slate-500">
+                {[profile.instrument, profile.section].filter(Boolean).join(' · ')}
+              </p>
+            </div>
             <button
               onClick={handleSignOut}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              className="rounded-lg border border-[#E2E0D8] px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               Sign out
             </button>
@@ -186,171 +220,258 @@ export default function CadenceWorkspace({
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-5xl gap-6 p-6 md:grid-cols-2">
-        {/* Practice Timer & Metronome */}
-        <section className="rounded-2xl border border-[#E2E0D8] bg-white p-6 shadow-sm">
-          <h2 className="text-base font-bold text-[#1B365D]">
-            Practice Room · Timer & Metronome
-          </h2>
+      <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
+        <div className="grid gap-6 md:grid-cols-2">
+          <section className="rounded-2xl border border-[#E2E0D8] bg-white p-6 shadow-sm">
+            <h2 className="text-lg font-bold text-[#1B365D]">
+              Log Practice Session
+            </h2>
+            <form onSubmit={handleLogPractice} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Repertoire Piece
+                </label>
+                <select
+                  value={selectedPieceId}
+                  onChange={(e) => setSelectedPieceId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#E2E0D8] bg-white px-3 py-2 text-sm"
+                >
+                  {pieces.length === 0 && (
+                    <option value="">General Warmup / Technical Studies</option>
+                  )}
+                  {pieces.map((piece) => (
+                    <option key={piece.id} value={piece.id}>
+                      {piece.title}
+                      {piece.composer ? ` — ${piece.composer}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <div className="mt-4 flex items-center justify-between rounded-xl bg-[#FAF9F6] p-4">
-            <div>
-              <p className="text-xs uppercase tracking-wider text-slate-500">
-                Session Timer
-              </p>
-              <p className="font-mono text-3xl font-bold text-[#1B365D]">
-                {formattedTime}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setTimerRunning((r) => !r)}
-              className="rounded-xl bg-[#1B365D] px-4 py-2 text-sm font-semibold text-white"
-            >
-              {timerRunning ? 'Pause' : 'Start Timer'}
-            </button>
-          </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Duration (minutes)
+                </label>
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={durationMinutes}
+                  onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border border-[#E2E0D8] px-3 py-2 text-sm"
+                  required
+                />
+              </div>
 
-          <div className="mt-4 rounded-xl bg-[#FAF9F6] p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-[#1B365D]">
-                Metronome: {bpm} BPM
-              </span>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Focus Bars &amp; Practice Notes
+                </label>
+                <textarea
+                  rows={3}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="e.g., Worked mm. 48–72 intonation at 96 BPM..."
+                  className="mt-1 w-full rounded-xl border border-[#E2E0D8] px-3 py-2 text-sm"
+                />
+              </div>
+
+              {error && (
+                <p className="rounded-lg bg-red-50 p-2.5 text-xs text-red-700">
+                  {error}
+                </p>
+              )}
+
               <button
-                type="button"
-                onClick={() => setMetroRunning((r) => !r)}
-                className="rounded-lg border border-[#1B365D] px-3 py-1 text-xs font-semibold text-[#1B365D]"
+                type="submit"
+                disabled={submitting}
+                className="w-full rounded-xl bg-[#1B365D] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#142847] disabled:opacity-50"
               >
-                {metroRunning ? 'Stop Click' : 'Start Click'}
+                {submitting ? 'Saving Session...' : 'Save Practice Log'}
               </button>
-            </div>
-            <input
-              type="range"
-              min={40}
-              max={208}
-              value={bpm}
-              onChange={(e) => setBpm(Number(e.target.value))}
-              className="mt-2 w-full accent-[#1B365D]"
-            />
-          </div>
+            </form>
+          </section>
 
-          <form onSubmit={handleSaveLog} className="mt-4 space-y-3">
-            <input
-              type="text"
-              required
-              placeholder="What did you practice? (e.g. Holst Suite mm. 32-64)"
-              value={agenda}
-              onChange={(e) => setAgenda(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={feel}
-                onChange={(e) => setFeel(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              >
-                <option>Steady Progress</option>
-                <option>Breakthrough</option>
-                <option>Needs Slow Practice</option>
-                <option>Fatigued</option>
-              </select>
+          <section className="space-y-6">
+            <div className="rounded-2xl border border-[#E2E0D8] bg-white p-6 shadow-sm">
+              <h2 className="text-lg font-bold text-[#1B365D]">
+                Active Repertoire
+              </h2>
+              {pieces.length === 0 ? (
+                <p className="mt-2 text-sm text-slate-500">
+                  No active pieces in the library yet.
+                </p>
+              ) : (
+                <ul className="mt-3 space-y-2">
+                  {pieces.map((piece) => (
+                    <li
+                      key={piece.id}
+                      className="rounded-xl border border-[#E2E0D8] bg-[#FAF9F6] px-4 py-3"
+                    >
+                      <p className="text-sm font-semibold text-[#1B365D]">
+                        {piece.title}
+                      </p>
+                      {piece.composer && (
+                        <p className="text-xs text-slate-500">{piece.composer}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-[#E2E0D8] bg-white p-6 shadow-sm">
+              <h2 className="text-lg font-bold text-[#1B365D]">
+                Recent Practice Logs
+              </h2>
+              {logs.length === 0 ? (
+                <p className="mt-2 text-sm text-slate-500">
+                  No practice sessions logged yet.
+                </p>
+              ) : (
+                <ul className="mt-3 space-y-3">
+                  {logs.map((log) => (
+                    <li
+                      key={log.id}
+                      className="rounded-xl border border-[#E2E0D8] p-3 text-sm"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#1B365D]">
+                          {log.duration_minutes} mins
+                        </span>
+                        <span className="text-xs text-slate-400">
+                          {new Date(log.created_at).toLocaleDateString()}
+                        </span>
+                      </div>
+                      {log.notes && (
+                        <p className="mt-1 text-xs text-slate-600">{log.notes}</p>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {profile.role === 'exco' && (
+          <section className="rounded-2xl border border-[#E2E0D8] bg-white p-6 shadow-sm">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-widest text-[#1B365D]">
+                  EXCO Controls
+                </p>
+                <h2 className="text-lg font-bold text-[#1B365D]">
+                  Invite-Only Band Roster &amp; Role Assignment
+                </h2>
+              </div>
+              <span className="rounded-lg bg-[#FAF9F6] px-3 py-1 text-xs font-medium text-slate-600 border border-[#E2E0D8]">
+                {roster.length} Invited
+              </span>
+            </div>
+
+            <form
+              onSubmit={handleInviteMember}
+              className="mt-4 grid gap-3 sm:grid-cols-5"
+            >
+              <input
+                type="email"
+                required
+                placeholder="Member Gmail"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                className="rounded-xl border border-[#E2E0D8] px-3 py-2 text-sm"
+              />
               <input
                 type="text"
-                placeholder="Next session focus..."
-                value={nextFocus}
-                onChange={(e) => setNextFocus(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                required
+                placeholder="Full Name"
+                value={inviteName}
+                onChange={(e) => setInviteName(e.target.value)}
+                className="rounded-xl border border-[#E2E0D8] px-3 py-2 text-sm"
               />
-            </div>
-            <button
-              type="submit"
-              disabled={savingLog}
-              className="w-full rounded-xl bg-[#1B365D] py-2.5 text-sm font-semibold text-white hover:bg-[#142847]"
-            >
-              {savingLog ? 'Saving...' : 'Log Practice Session'}
-            </button>
-          </form>
-        </section>
-
-        {/* Gemini AI Practice Coach */}
-        <section className="rounded-2xl border border-[#E2E0D8] bg-white p-6 shadow-sm">
-          <h2 className="text-base font-bold text-[#1B365D]">
-            Gemini Section Practice Coach
-          </h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Tailored drills for {profile.instrument} ({profile.section}).
-          </p>
-
-          <form onSubmit={handleAskCoach} className="mt-4 space-y-3">
-            <input
-              type="text"
-              value={selectedPiece}
-              onChange={(e) => setSelectedPiece(e.target.value)}
-              placeholder="Piece title"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-            <textarea
-              rows={3}
-              required
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Describe a tricky passage, rhythm, or high-register transition..."
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-            <button
-              type="submit"
-              disabled={aiLoading}
-              className="w-full rounded-xl bg-[#1B365D] py-2.5 text-sm font-semibold text-white hover:bg-[#142847]"
-            >
-              {aiLoading ? 'Building drill plan...' : 'Get Practice Plan'}
-            </button>
-          </form>
-
-          {aiAdvice && (
-            <div className="mt-4 whitespace-pre-wrap rounded-xl bg-[#FAF9F6] p-4 text-sm leading-relaxed text-slate-800">
-              {aiAdvice}
-            </div>
-          )}
-        </section>
-
-        {/* Recent Practice Logs */}
-        <section className="rounded-2xl border border-[#E2E0D8] bg-white p-6 shadow-sm md:col-span-2">
-          <h2 className="text-base font-bold text-[#1B365D]">
-            Recent Practice Logs
-          </h2>
-          {initialLogs.length === 0 ? (
-            <p className="mt-2 text-sm text-slate-500">
-              No sessions logged yet. Start the timer above to record your first session.
-            </p>
-          ) : (
-            <ul className="mt-3 divide-y divide-slate-100">
-              {initialLogs.map((log) => (
-                <li
-                  key={log.id}
-                  className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+              <input
+                type="text"
+                placeholder="Instrument (e.g. Clarinet)"
+                value={inviteInstrument}
+                onChange={(e) => setInviteInstrument(e.target.value)}
+                className="rounded-xl border border-[#E2E0D8] px-3 py-2 text-sm"
+              />
+              <input
+                type="text"
+                placeholder="Section (e.g. Woodwinds)"
+                value={inviteSection}
+                onChange={(e) => setInviteSection(e.target.value)}
+                className="rounded-xl border border-[#E2E0D8] px-3 py-2 text-sm"
+              />
+              <div className="flex gap-2">
+                <select
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value as BandRole)}
+                  className="w-full rounded-xl border border-[#E2E0D8] bg-white px-2.5 py-2 text-sm"
                 >
-                  <div>
-                    <span className="font-semibold text-slate-900">
-                      {log.agenda}
-                    </span>
-                    {log.next_focus && (
-                      <span className="ml-2 text-xs text-slate-500">
-                        → Next: {log.next_focus}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3 text-xs text-slate-600">
-                    <span>{log.duration_minutes} min</span>
-                    <span className="rounded bg-slate-100 px-2 py-0.5">
-                      {log.feel}
-                    </span>
-                    <span>{log.practiced_on}</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+                  <option value="member">Member</option>
+                  <option value="section_leader">Section Leader</option>
+                  <option value="exco">EXCO</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={rosterBusy}
+                  className="shrink-0 rounded-xl bg-[#1B365D] px-4 py-2 text-sm font-semibold text-white hover:bg-[#142847] disabled:opacity-50"
+                >
+                  Add
+                </button>
+              </div>
+            </form>
+
+            {rosterMsg && (
+              <p className="mt-3 text-xs font-medium text-[#1B365D]">
+                {rosterMsg}
+              </p>
+            )}
+
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[#E2E0D8] text-xs uppercase text-slate-500">
+                    <th className="py-2 pr-4">Name</th>
+                    <th className="py-2 pr-4">Email</th>
+                    <th className="py-2 pr-4">Instrument / Section</th>
+                    <th className="py-2">Assigned Role</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E0D8]">
+                  {roster.map((entry) => (
+                    <tr key={entry.email}>
+                      <td className="py-2.5 pr-4 font-medium text-[#1E293B]">
+                        {entry.full_name}
+                      </td>
+                      <td className="py-2.5 pr-4 text-slate-600">{entry.email}</td>
+                      <td className="py-2.5 pr-4 text-slate-500">
+                        {[entry.instrument, entry.section]
+                          .filter(Boolean)
+                          .join(' · ') || '—'}
+                      </td>
+                      <td className="py-2.5">
+                        <select
+                          value={entry.role}
+                          onChange={(e) =>
+                            handleChangeRole(entry.email, e.target.value as BandRole)
+                          }
+                          className="rounded-lg border border-[#E2E0D8] bg-[#FAF9F6] px-2.5 py-1 text-xs font-semibold text-[#1B365D]"
+                        >
+                          <option value="member">Member</option>
+                          <option value="section_leader">Section Leader</option>
+                          <option value="exco">EXCO</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
       </main>
     </div>
   );
