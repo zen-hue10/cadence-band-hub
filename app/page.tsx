@@ -26,7 +26,9 @@ async function CadenceDataLoader() {
 
   if (!profile) {
     return (
-      <AuthSessionBridge forceSignOutError="Invite-only: ask your Band EXCO to add your email to the roster." />
+      <AuthSessionBridge
+        forceSignOutError={`Signed in as ${user.email}, but no profile exists yet. Add ${user.email} to allowed_emails and profiles.`}
+      />
     );
   }
 
