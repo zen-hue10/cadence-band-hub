@@ -25,6 +25,21 @@ export async function proxy(request: NextRequest) {
     },
   });
 
+  const code = request.nextUrl.searchParams.get('code');
+  if (code) {
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    const cleanUrl = request.nextUrl.clone();
+    cleanUrl.searchParams.delete('code');
+    if (error) {
+      cleanUrl.pathname = '/login';
+    }
+    const redirectResponse = NextResponse.redirect(cleanUrl);
+    supabaseResponse.cookies.getAll().forEach((cookie) => {
+      redirectResponse.cookies.set(cookie);
+    });
+    return redirectResponse;
+  }
+
   const {
     data: { user },
   } = await supabase.auth.getUser();
