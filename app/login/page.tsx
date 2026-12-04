@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 
 const PRODUCTION_URL = 'https://cadence-band-hub-vjcsb.vercel.app';
@@ -9,7 +9,21 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlError =
+      params.get('error_description') || params.get('error');
+    if (urlError) {
+      setError(urlError);
+    }
+  }, []);
+
   async function handleGoogleLogin() {
+    if (window.location.origin !== PRODUCTION_URL) {
+      window.location.href = `${PRODUCTION_URL}/login`;
+      return;
+    }
+
     setLoading(true);
     setError(null);
     const supabase = createClient();

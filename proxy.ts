@@ -1,8 +1,16 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
+type CookieToSet = {
+  name: string;
+  value: string;
+  options?: Parameters<NextResponse['cookies']['set']>[2];
+};
+
 export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
+  let cookiesToApply: CookieToSet[] = [];
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
   const supabaseKey =
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
@@ -14,6 +22,7 @@ export async function proxy(request: NextRequest) {
         return request.cookies.getAll();
       },
       setAll(cookiesToSet) {
+        cookiesToApply = cookiesToSet;
         cookiesToSet.forEach(({ name, value }) =>
           request.cookies.set(name, value)
         );
@@ -30,12 +39,15 @@ export async function proxy(request: NextRequest) {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     const cleanUrl = request.nextUrl.clone();
     cleanUrl.searchParams.delete('code');
+
     if (error) {
       cleanUrl.pathname = '/login';
+      cleanUrl.searchParams.set('error', error.message);
     }
+
     const redirectResponse = NextResponse.redirect(cleanUrl);
-    supabaseResponse.cookies.getAll().forEach((cookie) => {
-      redirectResponse.cookies.set(cookie);
+    cookiesToApply.forEach(({ name, value, options }) => {
+      redirectResponse.cookies.set(name, value, options);
     });
     return redirectResponse;
   }
