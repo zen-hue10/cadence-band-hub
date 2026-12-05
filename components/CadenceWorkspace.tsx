@@ -6,6 +6,18 @@ import { createClient } from '@/lib/supabase/client';
 
 export type UserRole = 'member' | 'section_leader' | 'exco' | 'alumni';
 export type BandSection = 'Woodwinds' | 'Brass' | 'Percussion';
+export type InstrumentWall =
+  | 'Oboe'
+  | 'Flute'
+  | 'Clarinet'
+  | 'Saxophone'
+  | 'Bassoon'
+  | 'Trumpet'
+  | 'French Horn'
+  | 'Trombone'
+  | 'Euphonium'
+  | 'Tuba'
+  | 'Percussion';
 export type SessionFeel =
   | 'Steady Progress'
   | 'Breakthrough'
@@ -13,6 +25,12 @@ export type SessionFeel =
   | 'Fatigued';
 export type EvalStatus = 'pending' | 'approved' | 'needs_work';
 export type TabId = 'studio' | 'scores' | 'hub' | 'ai' | 'exco';
+
+export interface BatchItem {
+  id: string;
+  label: string;
+  is_active: boolean;
+}
 
 export interface Profile {
   id: string;
@@ -68,6 +86,7 @@ export interface LegacyNoteItem {
   instrument: string | null;
   bar_range: string;
   note_body: string;
+  video_url: string | null;
   created_at: string;
 }
 
@@ -106,6 +125,7 @@ interface CadenceWorkspaceProps {
   profile: Profile;
   batchLabel: string;
   activeBatchId: string | null;
+  batches: BatchItem[];
   pieces: Piece[];
   initialLogs: PracticeLog[];
   initialLegacyNotes: LegacyNoteItem[];
@@ -113,6 +133,136 @@ interface CadenceWorkspaceProps {
   initialAnnouncements: AnnouncementItem[];
   rosterProfiles: Profile[];
   initialAllowlist: AllowedEmailEntry[];
+}
+
+const INSTRUMENT_GROUPS: Record<BandSection, InstrumentWall[]> = {
+  Woodwinds: ['Oboe', 'Flute', 'Clarinet', 'Saxophone', 'Bassoon'],
+  Brass: ['Trumpet', 'French Horn', 'Trombone', 'Euphonium', 'Tuba'],
+  Percussion: ['Percussion'],
+};
+
+const ALL_INSTRUMENT_WALLS: InstrumentWall[] = [
+  ...INSTRUMENT_GROUPS.Woodwinds,
+  ...INSTRUMENT_GROUPS.Brass,
+  ...INSTRUMENT_GROUPS.Percussion,
+];
+
+function getBroadSectionForInstrument(wall: InstrumentWall): BandSection {
+  if (INSTRUMENT_GROUPS.Woodwinds.includes(wall)) return 'Woodwinds';
+  if (INSTRUMENT_GROUPS.Brass.includes(wall)) return 'Brass';
+  return 'Percussion';
+}
+
+function normalizeInstrumentWall(
+  rawInstrument: string | null | undefined,
+  fallbackSection?: BandSection
+): InstrumentWall {
+  const cleaned = (rawInstrument ?? '').toLowerCase().trim();
+  if (cleaned.includes('oboe') || cleaned.includes('english horn')) {
+    return 'Oboe';
+  }
+  if (cleaned.includes('flute') || cleaned.includes('piccolo')) {
+    return 'Flute';
+  }
+  if (cleaned.includes('clarinet')) {
+    return 'Clarinet';
+  }
+  if (cleaned.includes('sax')) {
+    return 'Saxophone';
+  }
+  if (cleaned.includes('bassoon')) {
+    return 'Bassoon';
+  }
+  if (cleaned.includes('trumpet') || cleaned.includes('cornet')) {
+    return 'Trumpet';
+  }
+  if (cleaned.includes('horn')) {
+    return 'French Horn';
+  }
+  if (cleaned.includes('trombone')) {
+    return 'Trombone';
+  }
+  if (cleaned.includes('euphonium') || cleaned.includes('baritone')) {
+    return 'Euphonium';
+  }
+  if (cleaned.includes('tuba')) {
+    return 'Tuba';
+  }
+  if (
+    cleaned.includes('percussion') ||
+    cleaned.includes('timpani') ||
+    cleaned.includes('mallet')
+  ) {
+    return 'Percussion';
+  }
+  if (fallbackSection === 'Brass') return 'Trumpet';
+  if (fallbackSection === 'Percussion') return 'Percussion';
+  return 'Clarinet';
+}
+
+function getEmbedVideoInfo(
+  rawUrl: string | null | undefined
+): { embedUrl: string; provider: 'YouTube' | 'Google Drive' } | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.split('/').filter(Boolean)[0];
+      if (id) {
+        return {
+          embedUrl: `https://www.youtube-nocookie.com/embed/${id}`,
+          provider: 'YouTube',
+        };
+      }
+    }
+
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      if (parsed.pathname === '/watch') {
+        const id = parsed.searchParams.get('v');
+        if (id) {
+          return {
+            embedUrl: `https://www.youtube-nocookie.com/embed/${id}`,
+            provider: 'YouTube',
+          };
+        }
+      }
+      if (
+        parsed.pathname.startsWith('/shorts/') ||
+        parsed.pathname.startsWith('/embed/')
+      ) {
+        const id = parsed.pathname.split('/')[2];
+        if (id) {
+          return {
+            embedUrl: `https://www.youtube-nocookie.com/embed/${id}`,
+            provider: 'YouTube',
+          };
+        }
+      }
+    }
+
+    if (host === 'drive.google.com') {
+      const fileMatch = parsed.pathname.match(/\/file\/d\/([^/]+)/);
+      if (fileMatch?.[1]) {
+        return {
+          embedUrl: `https://drive.google.com/file/d/${fileMatch[1]}/preview`,
+          provider: 'Google Drive',
+        };
+      }
+      const openId = parsed.searchParams.get('id');
+      if (openId) {
+        return {
+          embedUrl: `https://drive.google.com/file/d/${openId}/preview`,
+          provider: 'Google Drive',
+        };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -126,13 +276,12 @@ const TAB_SUBTITLES: Record<TabId, string> = {
   studio:
     'Practice Studio · Focused daily sessions, tempo discipline, and pitch calibration',
   scores:
-    'Scores & Legacy · Annotated conductor errata and senior section notes',
+    'Scores & Legacy · Annotated conductor errata and private section senior wall',
   hub: 'Section Hub · Section announcements and 60-90s passage feedback',
   ai: 'AI Practice Planner · Structured tempo ladders and micro-goal routines',
   exco: 'EXCO Oversight · Band-wide readiness viewer and invite-only roster control',
 };
 
-// Concert pitch reference calibrated to A4 = 442 Hz
 const A4_REFERENCE_HZ = 442;
 
 const CONCERT_DRONES = [
@@ -247,6 +396,7 @@ export default function CadenceWorkspace({
   profile,
   batchLabel,
   activeBatchId,
+  batches,
   pieces: initialPieces,
   initialLogs,
   initialLegacyNotes,
@@ -262,6 +412,11 @@ export default function CadenceWorkspace({
 
   const effectiveRole: UserRole =
     profile.role === 'exco' ? viewRole : profile.role;
+
+  const myInstrumentWall = useMemo(
+    () => normalizeInstrumentWall(profile.instrument, profile.section),
+    [profile.instrument, profile.section]
+  );
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const pushToast = useCallback(
@@ -288,7 +443,7 @@ export default function CadenceWorkspace({
       `Viewing as ${ROLE_LABELS[nextRole]}`,
       nextRole === 'exco'
         ? 'Full EXCO controls restored.'
-        : 'Previewing workspace permissions for this role.'
+        : `Previewing workspace for ${myInstrumentWall} (${ROLE_LABELS[nextRole]}).`
     );
   }
 
@@ -704,9 +859,15 @@ export default function CadenceWorkspace({
     [sevenDayBars]
   );
 
-  // ==================== TAB 2: SCORES & LEGACY ====================
+  // ==================== TAB 2: SCORES & PERSONALISED SECTION LEGACY WALL ====================
   const [scorePreviewPiece, setScorePreviewPiece] = useState<Piece | null>(null);
-  const [legacySectionFilter, setLegacySectionFilter] = useState<string>('ALL');
+  const [excoWallInspect, setExcoWallInspect] =
+    useState<InstrumentWall>(myInstrumentWall);
+
+  // Non-EXCO users are strictly locked to their own labelled instrument wall
+  const activeLegacyWall: InstrumentWall =
+    effectiveRole === 'exco' ? excoWallInspect : myInstrumentWall;
+
   const [newPieceTitle, setNewPieceTitle] = useState('');
   const [newPieceComposer, setNewPieceComposer] = useState('');
   const [newPieceFocus, setNewPieceFocus] = useState('');
@@ -715,9 +876,12 @@ export default function CadenceWorkspace({
   const [legacyPieceId, setLegacyPieceId] = useState(
     initialPieces[0]?.id ?? ''
   );
+  const [legacyBatchId, setLegacyBatchId] = useState(
+    activeBatchId ?? batches[0]?.id ?? ''
+  );
   const [legacyBarRange, setLegacyBarRange] = useState('');
-  const [legacyInstrument, setLegacyInstrument] = useState(profile.instrument);
   const [legacyBody, setLegacyBody] = useState('');
+  const [legacyVideoUrl, setLegacyVideoUrl] = useState('');
 
   async function handleAddPiece(e: React.FormEvent) {
     e.preventDefault();
@@ -752,25 +916,42 @@ export default function CadenceWorkspace({
 
   async function handleAddLegacyNote(e: React.FormEvent) {
     e.preventDefault();
-    if (!legacyPieceId || !activeBatchId) {
+    const targetBatch = legacyBatchId || activeBatchId;
+    if (!legacyPieceId || !targetBatch) {
       pushToast(
         'Select an active piece first',
-        'Ensure at least one piece and active batch exist.',
+        'Ensure at least one piece and batch exist.',
         'ochre'
       );
       return;
     }
+
+    const cleanedVideo = legacyVideoUrl.trim();
+    if (cleanedVideo && !getEmbedVideoInfo(cleanedVideo)) {
+      pushToast(
+        'Invalid video link',
+        'Paste a valid YouTube (youtube.com / youtu.be) or Google Drive file link.',
+        'crimson'
+      );
+      return;
+    }
+
+    const targetWall: InstrumentWall =
+      effectiveRole === 'exco' ? activeLegacyWall : myInstrumentWall;
+    const targetBroadSection = getBroadSectionForInstrument(targetWall);
+
     const supabase = createClient();
     const { data, error } = await supabase
       .from('legacy_notes')
       .insert({
         piece_id: legacyPieceId,
         author_id: profile.id,
-        batch_id: activeBatchId,
-        section: profile.section,
-        instrument: legacyInstrument.trim() || null,
+        batch_id: targetBatch,
+        section: targetBroadSection,
+        instrument: targetWall,
         bar_range: legacyBarRange.trim(),
         note_body: legacyBody.trim(),
+        video_url: cleanedVideo || null,
       })
       .select()
       .single();
@@ -783,9 +964,10 @@ export default function CadenceWorkspace({
       setLegacyNotes((prev) => [data as LegacyNoteItem, ...prev]);
       setLegacyBarRange('');
       setLegacyBody('');
+      setLegacyVideoUrl('');
       pushToast(
-        'Legacy note archived',
-        'Saved for future batches in your section.',
+        `Posted to ${targetWall} Legacy Wall`,
+        'Only members in this section can view this tip.',
         'sage'
       );
     }
@@ -925,7 +1107,7 @@ export default function CadenceWorkspace({
     {
       block: '3. Incremental Tempo Ladder',
       mins: 9,
-      detail: `Step up +4 BPM every two clean repetitions (72 → 80 → 88 → 96 BPM). Reset if tension builds.`,
+      detail: `Step up +4 BPM every two clean repetitions (72 -> 80 -> 88 -> 96 BPM). Reset if tension builds.`,
     },
     {
       block: '4. Musical Context Run-Through',
@@ -958,7 +1140,7 @@ export default function CadenceWorkspace({
         detail: `Isolate ${aiBars} (${aiChallenge}). Group notes in 4-note bursts with crisp articulation.`,
       },
       {
-        block: `3. Tempo Ladder (${slowBpm} → ${midBpm} → ${targetBpm} BPM)`,
+        block: `3. Tempo Ladder (${slowBpm} -> ${midBpm} -> ${targetBpm} BPM)`,
         mins: l,
         detail: `Two consecutive error-free passes at each notch before advancing tempo.`,
       },
@@ -981,9 +1163,15 @@ export default function CadenceWorkspace({
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<UserRole>('member');
   const [inviteSection, setInviteSection] = useState<BandSection>('Woodwinds');
-  const [inviteInstrument, setInviteInstrument] = useState('');
+  const [inviteInstrument, setInviteInstrument] =
+    useState<InstrumentWall>('Clarinet');
   const [inviteExcoTitle, setInviteExcoTitle] = useState('');
   const [rosterBusy, setRosterBusy] = useState(false);
+
+  function handleInviteSectionChange(nextSection: BandSection) {
+    setInviteSection(nextSection);
+    setInviteInstrument(INSTRUMENT_GROUPS[nextSection][0]);
+  }
 
   async function handleInviteMember(e: React.FormEvent) {
     e.preventDefault();
@@ -997,7 +1185,7 @@ export default function CadenceWorkspace({
         email: normalizedEmail,
         assigned_role: inviteRole,
         assigned_section: inviteSection,
-        assigned_instrument: inviteInstrument.trim(),
+        assigned_instrument: inviteInstrument,
         assigned_exco_title:
           inviteRole === 'exco' ? inviteExcoTitle.trim() || null : null,
       })
@@ -1015,7 +1203,7 @@ export default function CadenceWorkspace({
       .update({
         role: inviteRole,
         section: inviteSection,
-        instrument: inviteInstrument.trim(),
+        instrument: inviteInstrument,
         exco_title:
           inviteRole === 'exco' ? inviteExcoTitle.trim() || null : null,
       })
@@ -1028,12 +1216,11 @@ export default function CadenceWorkspace({
         ...prev.filter((item) => item.email !== entry.email),
       ]);
       setInviteEmail('');
-      setInviteInstrument('');
       setInviteExcoTitle('');
       setInviteRole('member');
       pushToast(
         'Invited to band roster',
-        `${entry.email} assigned as ${ROLE_LABELS[entry.assigned_role]}.`,
+        `${entry.email} labelled under ${entry.assigned_instrument} (${ROLE_LABELS[entry.assigned_role]}).`,
         'sage'
       );
     }
@@ -1056,7 +1243,7 @@ export default function CadenceWorkspace({
         item.email === email ? { ...item, assigned_role: newRole } : item
       )
     );
-    pushToast('Role updated', `${email} → ${ROLE_LABELS[newRole]}`, 'sage');
+    pushToast('Role updated', `${email} -> ${ROLE_LABELS[newRole]}`, 'sage');
   }
 
   async function handleRemoveAllowlistMember(email: string) {
@@ -1104,6 +1291,12 @@ export default function CadenceWorkspace({
     return map;
   }, [pieces]);
 
+  const batchLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    batches.forEach((b) => map.set(b.id, b.label));
+    return map;
+  }, [batches]);
+
   const memberNameMap = useMemo(() => {
     const map = new Map<string, Profile>();
     rosterProfiles.forEach((p) => map.set(p.id, p));
@@ -1111,10 +1304,17 @@ export default function CadenceWorkspace({
     return map;
   }, [rosterProfiles, profile]);
 
-  const filteredLegacyNotes = useMemo(() => {
-    if (legacySectionFilter === 'ALL') return legacyNotes;
-    return legacyNotes.filter((n) => n.section === legacySectionFilter);
-  }, [legacyNotes, legacySectionFilter]);
+  const sectionLegacyNotes = useMemo(() => {
+    return legacyNotes.filter(
+      (n) =>
+        normalizeInstrumentWall(n.instrument, n.section) === activeLegacyWall
+    );
+  }, [legacyNotes, activeLegacyWall]);
+
+  const canPostToLegacyWall =
+    effectiveRole === 'exco' ||
+    effectiveRole === 'section_leader' ||
+    effectiveRole === 'alumni';
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#F7F7F5] text-[#1F2937]">
@@ -1400,7 +1600,7 @@ export default function CadenceWorkspace({
                     C
                   </text>
                   <text x="90" y="96" fill="#2E6F5E" fontSize="11" fontWeight="600">
-                    p sub. → cresc. poco a poco (stagger breath before m. 46)
+                    p sub. -&gt; cresc. poco a poco (stagger breath before m. 46)
                   </text>
                   <text x="330" y="18" fill="#800020" fontSize="11" fontWeight="600">
                     ! Watch 5th partial tuning on sustained D5 (A4 = 442 Hz)
@@ -1449,6 +1649,18 @@ export default function CadenceWorkspace({
               </button>
             </div>
             <div className="p-6 space-y-4">
+              {getEmbedVideoInfo(videoModalItem.video_url) && (
+                <div className="aspect-video w-full rounded-xl overflow-hidden border border-gray-200 bg-black">
+                  <iframe
+                    src={getEmbedVideoInfo(videoModalItem.video_url)!.embedUrl}
+                    title={`Practice clip ${videoModalItem.bar_range}`}
+                    className="w-full h-full"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                  />
+                </div>
+              )}
+
               <div className="rounded-xl border border-gray-200 bg-[#F7F7F5] p-4 text-xs space-y-2">
                 <p className="font-semibold text-[#1F2937]">Submission Link:</p>
                 <a
@@ -1679,7 +1891,7 @@ export default function CadenceWorkspace({
                   {profile.full_name}
                 </div>
                 <div className="text-xs text-[#6B7280] truncate">
-                  {profile.instrument} · {ROLE_LABELS[effectiveRole]}
+                  {myInstrumentWall} · {ROLE_LABELS[effectiveRole]}
                 </div>
               </div>
             </div>
@@ -1782,7 +1994,7 @@ export default function CadenceWorkspace({
 
               <div className="flex items-center justify-between sm:justify-end gap-2">
                 <span className="text-xs font-medium text-[#6B7280] truncate">
-                  {profile.full_name} · {profile.instrument}
+                  {profile.full_name} · {myInstrumentWall}
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#F9ECEC] text-[#800000] border border-[#E2BDBD] shrink-0">
                   {profile.role === 'exco' && effectiveRole !== 'exco'
@@ -1809,7 +2021,6 @@ export default function CadenceWorkspace({
           {/* ================================================================= */}
           {activeTab === 'studio' && (
             <section className="tab-fade space-y-6">
-              {/* Streak & Rest Day Banner */}
               <div className="bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-4">
                   <div className="w-11 h-11 rounded-xl bg-[#ECFDF5] border border-[#BBF7D0] flex items-center justify-center text-[#2E6F5E] font-mono font-bold text-lg tabular-nums shrink-0">
@@ -1845,9 +2056,7 @@ export default function CadenceWorkspace({
                 </button>
               </div>
 
-              {/* Primary Studio Grid */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                {/* LEFT COLUMN (7 cols) */}
                 <div className="lg:col-span-7 space-y-6">
                   {/* Practice Timer Card */}
                   <div className="bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6">
@@ -2079,7 +2288,7 @@ export default function CadenceWorkspace({
                                   }}
                                   className="text-[11px] font-semibold text-[#800000] hover:underline cursor-pointer shrink-0"
                                 >
-                                  Load into Timer →
+                                  Load into Timer -&gt;
                                 </button>
                               </div>
                             )}
@@ -2092,7 +2301,6 @@ export default function CadenceWorkspace({
 
                 {/* RIGHT COLUMN (5 cols): Precision Metronome + Tuner & Pitch Drones */}
                 <div className="lg:col-span-5 space-y-6">
-                  {/* PRECISION METRONOME */}
                   <div className="bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6">
                     <div className="flex items-center justify-between mb-4">
                       <div>
@@ -2116,7 +2324,6 @@ export default function CadenceWorkspace({
                       </select>
                     </div>
 
-                    {/* Visual Beat Indicators */}
                     <div className="flex items-center justify-center gap-3 my-4 h-7">
                       {Array.from({ length: beatsPerBar }).map((_, idx) => {
                         const isActive = currentBeat === idx;
@@ -2135,7 +2342,6 @@ export default function CadenceWorkspace({
                       })}
                     </div>
 
-                    {/* BPM Display & Stepper */}
                     <div className="flex items-center justify-between gap-3 mb-4">
                       <button
                         type="button"
@@ -2173,7 +2379,6 @@ export default function CadenceWorkspace({
                       className="w-full mb-4"
                     />
 
-                    {/* Metronome Volume Control */}
                     <div className="flex items-center justify-between mb-4">
                       <span className="text-xs font-medium text-[#6B7280]">
                         Click Volume
@@ -2219,7 +2424,7 @@ export default function CadenceWorkspace({
                     </div>
                   </div>
 
-                  {/* CHROMATIC TUNER & CONCERT PITCH DRONES (442 HZ) */}
+                  {/* Chromatic Tuner & Concert Pitch Drones (442 Hz) */}
                   <div className="bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6">
                     <div className="flex items-center justify-between mb-4">
                       <div>
@@ -2326,7 +2531,7 @@ export default function CadenceWorkspace({
           )}
 
           {/* ================================================================= */}
-          {/* TAB 2: SCORES & LEGACY                                            */}
+          {/* TAB 2: SCORES & PERSONALISED SECTION LEGACY WALL                  */}
           {/* ================================================================= */}
           {activeTab === 'scores' && (
             <section className="tab-fade space-y-6">
@@ -2346,762 +2551,4 @@ export default function CadenceWorkspace({
                 </div>
 
                 {pieces.length === 0 ? (
-                  <p className="text-xs text-[#6B7280] py-6 text-center bg-[#F7F7F5] rounded-xl border border-gray-200">
-                    No active repertoire pieces added yet.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {pieces.map((piece) => (
-                      <div
-                        key={piece.id}
-                        className="rounded-xl border border-gray-200 bg-[#F7F7F5]/60 p-4 flex flex-col justify-between gap-3"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <h4 className="text-sm font-bold text-[#1F2937]">
-                              {piece.title}
-                            </h4>
-                            {piece.target_bpm && (
-                              <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md bg-[#F9ECEC] text-[#800000] border border-[#E2BDBD]">
-                                ♩ = {piece.target_bpm}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-[#6B7280] mt-0.5">
-                            {piece.composer}
-                            {piece.grade ? ` · Grade ${piece.grade}` : ''}
-                          </p>
-                          {piece.weekly_focus_range && (
-                            <p className="text-xs text-[#2E6F5E] font-medium mt-2">
-                              Weekly Focus: {piece.weekly_focus_range}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 pt-2 border-t border-gray-200">
-                          <button
-                            type="button"
-                            onClick={() => setScorePreviewPiece(piece)}
-                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#800000] hover:bg-[#550000] text-white cursor-pointer"
-                          >
-                            View Annotated Excerpt
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedPieceId(piece.id);
-                              setActiveTab('studio');
-                            }}
-                            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-[#F0EFEA] border border-gray-300 text-[#1F2937] cursor-pointer"
-                          >
-                            Practice Piece
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {effectiveRole === 'exco' && (
-                  <form
-                    onSubmit={handleAddPiece}
-                    className="mt-6 pt-5 border-t border-gray-200 grid grid-cols-1 sm:grid-cols-5 gap-3"
-                  >
-                    <input
-                      type="text"
-                      required
-                      placeholder="Piece Title"
-                      value={newPieceTitle}
-                      onChange={(e) => setNewPieceTitle(e.target.value)}
-                      className="rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      required
-                      placeholder="Composer"
-                      value={newPieceComposer}
-                      onChange={(e) => setNewPieceComposer(e.target.value)}
-                      className="rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Weekly Focus (e.g. mm. 42-58)"
-                      value={newPieceFocus}
-                      onChange={(e) => setNewPieceFocus(e.target.value)}
-                      className="rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                    />
-                    <input
-                      type="number"
-                      placeholder="Target BPM"
-                      value={newPieceBpm}
-                      onChange={(e) => setNewPieceBpm(e.target.value)}
-                      className="rounded-xl border border-gray-300 px-3 py-2 text-xs font-mono"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-xl bg-[#800000] hover:bg-[#550000] text-white px-4 py-2 text-xs font-semibold cursor-pointer"
-                    >
-                      + Add Repertoire
-                    </button>
-                  </form>
-                )}
-              </div>
-
-              {/* Legacy Notes Archive */}
-              <div className="bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-semibold text-[#1F2937]">
-                      Section Legacy Notes Archive
-                    </h3>
-                    <p className="text-xs text-[#6B7280]">
-                      Fingerings, breath marks, and rehearsal tips passed across
-                      batches
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {['ALL', 'Woodwinds', 'Brass', 'Percussion'].map((sec) => (
-                      <button
-                        key={sec}
-                        type="button"
-                        onClick={() => setLegacySectionFilter(sec)}
-                        className={`px-3 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
-                          legacySectionFilter === sec
-                            ? 'bg-[#F9ECEC] text-[#800000] border-[#E2BDBD] font-semibold'
-                            : 'bg-white text-[#6B7280] border-gray-200'
-                        }`}
-                      >
-                        {sec}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {filteredLegacyNotes.length === 0 ? (
-                  <p className="text-xs text-[#6B7280] py-6 text-center bg-[#F7F7F5] rounded-xl border border-gray-200">
-                    No legacy notes recorded for this section yet.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {filteredLegacyNotes.map((note) => (
-                      <div
-                        key={note.id}
-                        className="rounded-xl border border-gray-200 bg-[#F7F7F5]/60 p-4"
-                      >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs font-bold text-[#800000] bg-[#F9ECEC] px-2 py-0.5 rounded-md">
-                              {note.bar_range}
-                            </span>
-                            <span className="text-xs font-semibold text-[#1F2937]">
-                              {pieceTitleMap.get(note.piece_id) ?? 'Repertoire'}
-                            </span>
-                          </div>
-                          <span className="text-[11px] text-[#6B7280]">
-                            {note.section}
-                            {note.instrument ? ` · ${note.instrument}` : ''}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#1F2937] mt-2">
-                          {note.note_body}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {(effectiveRole === 'section_leader' ||
-                  effectiveRole === 'exco') && (
-                  <form
-                    onSubmit={handleAddLegacyNote}
-                    className="pt-4 border-t border-gray-200 grid grid-cols-1 sm:grid-cols-4 gap-3"
-                  >
-                    <select
-                      value={legacyPieceId}
-                      onChange={(e) => setLegacyPieceId(e.target.value)}
-                      className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs"
-                    >
-                      {pieces.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.title}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Bar Range (e.g. mm. 42-58)"
-                      value={legacyBarRange}
-                      onChange={(e) => setLegacyBarRange(e.target.value)}
-                      className="rounded-xl border border-gray-300 px-3 py-2 text-xs font-mono"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Instrument"
-                      value={legacyInstrument}
-                      onChange={(e) => setLegacyInstrument(e.target.value)}
-                      className="rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                    />
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Fingering / breath note..."
-                        value={legacyBody}
-                        onChange={(e) => setLegacyBody(e.target.value)}
-                        className="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                      />
-                      <button
-                        type="submit"
-                        className="shrink-0 rounded-xl bg-[#800000] hover:bg-[#550000] text-white px-3.5 py-2 text-xs font-semibold cursor-pointer"
-                      >
-                        Post
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            </section>
-          )}
-
-          {/* ================================================================= */}
-          {/* TAB 3: SECTION HUB                                                */}
-          {/* ================================================================= */}
-          {activeTab === 'hub' && (
-            <section className="tab-fade grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Announcements (5 cols) */}
-              <div className="lg:col-span-5 bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6 space-y-4">
-                <div>
-                  <h3 className="text-base font-semibold text-[#1F2937]">
-                    Band &amp; Section Notices
-                  </h3>
-                  <p className="text-xs text-[#6B7280]">
-                    Rehearsal call times and sectional targets
-                  </p>
-                </div>
-
-                {announcements.length === 0 ? (
-                  <p className="text-xs text-[#6B7280] py-6 text-center bg-[#F7F7F5] rounded-xl border border-gray-200">
-                    No announcements posted yet.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {announcements.map((ann) => (
-                      <div
-                        key={ann.id}
-                        className="rounded-xl border border-gray-200 bg-[#F7F7F5]/60 p-4"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <h4 className="text-xs font-bold text-[#1F2937]">
-                            {ann.title}
-                          </h4>
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F9ECEC] text-[#800000]">
-                            {ann.target_section || 'Band-Wide'}
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#6B7280] mt-1.5">
-                          {ann.body}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {(effectiveRole === 'exco' ||
-                  effectiveRole === 'section_leader') && (
-                  <form
-                    onSubmit={handlePostAnnouncement}
-                    className="pt-4 border-t border-gray-200 space-y-2.5"
-                  >
-                    <input
-                      type="text"
-                      required
-                      placeholder="Announcement title"
-                      value={annTitle}
-                      onChange={(e) => setAnnTitle(e.target.value)}
-                      className="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                    />
-                    <textarea
-                      rows={2}
-                      required
-                      placeholder="Notice details..."
-                      value={annBody}
-                      onChange={(e) => setAnnBody(e.target.value)}
-                      className="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      className="w-full rounded-xl bg-[#800000] hover:bg-[#550000] text-white py-2 text-xs font-semibold cursor-pointer"
-                    >
-                      Post{' '}
-                      {effectiveRole === 'exco'
-                        ? 'Band-Wide Notice'
-                        : `${profile.section} Notice`}
-                    </button>
-                  </form>
-                )}
-              </div>
-
-              {/* 60-90s Practice Video Submissions (7 cols) */}
-              <div className="lg:col-span-7 bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6 space-y-4">
-                <div>
-                  <h3 className="text-base font-semibold text-[#1F2937]">
-                    60-90s Passage Check-Ins
-                  </h3>
-                  <p className="text-xs text-[#6B7280]">
-                    Submit a YouTube or Google Drive clip for Section Leader
-                    feedback
-                  </p>
-                </div>
-
-                <form
-                  onSubmit={handleSubmitVideo}
-                  className="rounded-xl border border-gray-200 bg-[#F7F7F5] p-4 grid grid-cols-1 sm:grid-cols-2 gap-3"
-                >
-                  <select
-                    value={subPieceId}
-                    onChange={(e) => setSubPieceId(e.target.value)}
-                    className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs"
-                  >
-                    {pieces.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.title}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Bar Range (e.g. mm. 42-58)"
-                    value={subBarRange}
-                    onChange={(e) => setSubBarRange(e.target.value)}
-                    className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs font-mono"
-                  />
-                  <input
-                    type="url"
-                    required
-                    placeholder="https://youtube.com/... or https://drive.google.com/..."
-                    value={subUrl}
-                    onChange={(e) => setSubUrl(e.target.value)}
-                    className="sm:col-span-2 rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Specific question for your Section Leader (optional)"
-                    value={subQuestion}
-                    onChange={(e) => setSubQuestion(e.target.value)}
-                    className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-xl bg-[#800000] hover:bg-[#550000] text-white px-4 py-2 text-xs font-semibold cursor-pointer"
-                  >
-                    Submit Passage Clip
-                  </button>
-                </form>
-
-                {videos.length === 0 ? (
-                  <p className="text-xs text-[#6B7280] py-6 text-center bg-[#F7F7F5] rounded-xl border border-gray-200">
-                    No passage clips submitted yet.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {videos.map((v) => (
-                      <div
-                        key={v.id}
-                        className="rounded-xl border border-gray-200 p-4 flex items-center justify-between gap-3"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-[#1F2937]">
-                              {memberNameMap.get(v.member_id)?.full_name ??
-                                'Member'}
-                            </span>
-                            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#F0EFEA] text-[#1F2937]">
-                              {v.bar_range}
-                            </span>
-                            <span
-                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                                v.status === 'approved'
-                                  ? 'bg-[#ECFDF5] text-[#2E6F5E] border-[#BBF7D0]'
-                                  : v.status === 'needs_work'
-                                  ? 'bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]'
-                                  : 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
-                              }`}
-                            >
-                              {v.status === 'approved'
-                                ? 'Approved'
-                                : v.status === 'needs_work'
-                                ? 'Needs Work'
-                                : 'Pending Review'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#6B7280] mt-1">
-                            {pieceTitleMap.get(v.piece_id) ?? 'Repertoire'} ·{' '}
-                            {v.section}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setVideoModalItem(v);
-                            setEvalFeedbackInput(v.eval_feedback ?? '');
-                            setEvalStatusInput(
-                              v.status === 'pending' ? 'approved' : v.status
-                            );
-                          }}
-                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#F9ECEC] text-[#800000] border border-[#E2BDBD] cursor-pointer shrink-0"
-                        >
-                          Open Clip
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
-
-          {/* ================================================================= */}
-          {/* TAB 4: AI PRACTICE PLANNER                                        */}
-          {/* ================================================================= */}
-          {activeTab === 'ai' && (
-            <section className="tab-fade grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <div className="lg:col-span-5 bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6">
-                <h3 className="text-base font-semibold text-[#1F2937]">
-                  Build Structured Routine
-                </h3>
-                <p className="text-xs text-[#6B7280] mt-0.5">
-                  Break your session into disciplined tempo blocks
-                </p>
-
-                <form onSubmit={handleGeneratePlan} className="mt-4 space-y-4">
-                  <div>
-                    <label className="block text-xs font-medium text-[#1F2937] mb-1">
-                      Target Piece
-                    </label>
-                    <select
-                      value={selectedPieceId}
-                      onChange={(e) => setSelectedPieceId(e.target.value)}
-                      className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs"
-                    >
-                      <option value="">General Technical Routine</option>
-                      {pieces.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.title}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-[#1F2937] mb-1">
-                      Available Session Time
-                    </label>
-                    <div className="grid grid-cols-4 gap-2">
-                      {[20, 30, 45, 60].map((mins) => (
-                        <button
-                          key={mins}
-                          type="button"
-                          onClick={() => setAiMinutes(mins)}
-                          className={`py-2 rounded-xl font-mono text-xs font-semibold border cursor-pointer ${
-                            aiMinutes === mins
-                              ? 'bg-[#800000] text-white border-[#800000]'
-                              : 'bg-white text-[#1F2937] border-gray-300'
-                          }`}
-                        >
-                          {mins}m
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-[#1F2937] mb-1">
-                      Focus Bar Range
-                    </label>
-                    <input
-                      type="text"
-                      value={aiBars}
-                      onChange={(e) => setAiBars(e.target.value)}
-                      className="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-[#1F2937] mb-1">
-                      Technical Challenge
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={aiChallenge}
-                      onChange={(e) => setAiChallenge(e.target.value)}
-                      className="w-full rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full rounded-xl bg-[#800000] hover:bg-[#550000] text-white py-2.5 text-xs font-semibold cursor-pointer"
-                  >
-                    Generate Practice Plan
-                  </button>
-                </form>
-              </div>
-
-              <div className="lg:col-span-7 bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-base font-semibold text-[#1F2937]">
-                      Recommended {aiMinutes}-Minute Routine
-                    </h3>
-                    <p className="text-xs text-[#6B7280]">
-                      Tailored for {profile.instrument} ({profile.section})
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAgendaInput(
-                        `${aiBars}: ${aiChallenge} (${aiMinutes}m ladder)`
-                      );
-                      setActiveTab('studio');
-                      pushToast(
-                        'Plan loaded into Practice Studio',
-                        'Press Start on the Practice Timer when ready.'
-                      );
-                    }}
-                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#ECFDF5] text-[#2E6F5E] border border-[#BBF7D0] cursor-pointer"
-                  >
-                    Send to Practice Timer →
-                  </button>
-                </div>
-
-                <div className="space-y-3">
-                  {aiPlan.map((step) => (
-                    <div
-                      key={step.block}
-                      className="rounded-xl border border-gray-200 bg-[#F7F7F5]/70 p-4"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-[#1F2937]">
-                          {step.block}
-                        </span>
-                        <span className="font-mono text-xs font-semibold text-[#800000] bg-[#F9ECEC] px-2.5 py-0.5 rounded-md">
-                          {step.mins} min
-                        </span>
-                      </div>
-                      <p className="text-xs text-[#6B7280] mt-1.5">
-                        {step.detail}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* ================================================================= */}
-          {/* TAB 5: EXCO OVERSIGHT & INVITE-ONLY ALLOWLIST                     */}
-          {/* ================================================================= */}
-          {activeTab === 'exco' && effectiveRole === 'exco' && (
-            <section className="tab-fade space-y-6">
-              {/* Section Readiness Summary */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {(['Woodwinds', 'Brass', 'Percussion'] as BandSection[]).map(
-                  (sec) => {
-                    const secMembers = rosterProfiles.filter(
-                      (p) => p.section === sec
-                    );
-                    const secMins = logs
-                      .filter((l) =>
-                        secMembers.some((m) => m.id === l.member_id)
-                      )
-                      .reduce((sum, l) => sum + l.duration_minutes, 0);
-                    return (
-                      <div
-                        key={sec}
-                        className="bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold text-[#6B7280]">
-                            {sec}
-                          </span>
-                          <span className="text-[11px] font-mono text-[#800000] bg-[#F9ECEC] px-2 py-0.5 rounded">
-                            {secMembers.length} active
-                          </span>
-                        </div>
-                        <div className="mt-2 font-mono tabular-nums text-2xl font-bold text-[#1F2937]">
-                          {secMins} min
-                        </div>
-                        <p className="text-[11px] text-[#6B7280] mt-1">
-                          Logged section practice
-                        </p>
-                      </div>
-                    );
-                  }
-                )}
-              </div>
-
-              {/* Invite-Only Allowlist & Role Assignment */}
-              <div className="bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <div>
-                    <h3 className="text-base font-semibold text-[#1F2937]">
-                      Invite-Only Band Allowlist &amp; Role Assignment
-                    </h3>
-                    <p className="text-xs text-[#6B7280]">
-                      Pre-register Google accounts and assign Member, Section
-                      Leader, or EXCO permissions
-                    </p>
-                  </div>
-                  <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-full bg-[#F9ECEC] text-[#800000] border border-[#E2BDBD]">
-                    {allowlist.length} Invited
-                  </span>
-                </div>
-
-                <form
-                  onSubmit={handleInviteMember}
-                  className="grid grid-cols-1 sm:grid-cols-5 gap-3 mb-5"
-                >
-                  <input
-                    type="email"
-                    required
-                    placeholder="Member Google Email"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                    className="rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                  />
-                  <select
-                    value={inviteSection}
-                    onChange={(e) =>
-                      setInviteSection(e.target.value as BandSection)
-                    }
-                    className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs"
-                  >
-                    <option value="Woodwinds">Woodwinds</option>
-                    <option value="Brass">Brass</option>
-                    <option value="Percussion">Percussion</option>
-                  </select>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Instrument (e.g. Flute)"
-                    value={inviteInstrument}
-                    onChange={(e) => setInviteInstrument(e.target.value)}
-                    className="rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                  />
-                  <input
-                    type="text"
-                    placeholder="EXCO Title (optional)"
-                    value={inviteExcoTitle}
-                    onChange={(e) => setInviteExcoTitle(e.target.value)}
-                    className="rounded-xl border border-gray-300 px-3 py-2 text-xs"
-                  />
-                  <div className="flex gap-2">
-                    <select
-                      value={inviteRole}
-                      onChange={(e) =>
-                        setInviteRole(e.target.value as UserRole)
-                      }
-                      className="w-full rounded-xl border border-gray-300 bg-white px-2.5 py-2 text-xs"
-                    >
-                      <option value="member">Member</option>
-                      <option value="section_leader">Section Leader</option>
-                      <option value="exco">EXCO</option>
-                      <option value="alumni">Alumni</option>
-                    </select>
-                    <button
-                      type="submit"
-                      disabled={rosterBusy}
-                      className="shrink-0 rounded-xl bg-[#800000] hover:bg-[#550000] text-white px-4 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      Add
-                    </button>
-                  </div>
-                </form>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-gray-200 text-[#6B7280] uppercase">
-                        <th className="py-2.5 pr-4">Email</th>
-                        <th className="py-2.5 pr-4">Section</th>
-                        <th className="py-2.5 pr-4">Instrument</th>
-                        <th className="py-2.5 pr-4">EXCO Title</th>
-                        <th className="py-2.5 pr-4">Assigned Role</th>
-                        <th className="py-2.5 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200">
-                      {allowlist.map((entry) => {
-                        const isSelf =
-                          entry.email.toLowerCase() ===
-                          profile.email.toLowerCase();
-                        return (
-                          <tr key={entry.email}>
-                            <td className="py-2.5 pr-4 font-mono font-medium text-[#1F2937]">
-                              {entry.email}
-                            </td>
-                            <td className="py-2.5 pr-4 text-[#6B7280]">
-                              {entry.assigned_section}
-                            </td>
-                            <td className="py-2.5 pr-4 text-[#6B7280]">
-                              {entry.assigned_instrument}
-                            </td>
-                            <td className="py-2.5 pr-4 text-[#6B7280]">
-                              {entry.assigned_exco_title || '-'}
-                            </td>
-                            <td className="py-2.5 pr-4">
-                              <select
-                                value={entry.assigned_role}
-                                onChange={(e) =>
-                                  handleChangeRole(
-                                    entry.email,
-                                    e.target.value as UserRole
-                                  )
-                                }
-                                className="rounded-lg border border-gray-300 bg-[#F7F7F5] px-2.5 py-1 text-xs font-semibold text-[#800000]"
-                              >
-                                <option value="member">Member</option>
-                                <option value="section_leader">
-                                  Section Leader
-                                </option>
-                                <option value="exco">EXCO</option>
-                                <option value="alumni">Alumni</option>
-                              </select>
-                            </td>
-                            <td className="py-2.5 text-right">
-                              <button
-                                type="button"
-                                disabled={isSelf || rosterBusy}
-                                onClick={() =>
-                                  handleRemoveAllowlistMember(entry.email)
-                                }
-                                title={
-                                  isSelf
-                                    ? 'You cannot remove your own EXCO account'
-                                    : `Remove ${entry.email} from allowlist`
-                                }
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
-                                  isSelf
-                                    ? 'border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed'
-                                    : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] hover:bg-red-100 cursor-pointer'
-                                }`}
-                              >
-                                {isSelf ? 'Current EXCO' : 'Remove'}
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </section>
-          )}
-        </main>
-      </div>
-    </div>
-  );
-}
+                  <p className="text-xs text-[#6B

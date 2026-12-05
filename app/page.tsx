@@ -4,6 +4,7 @@ import AuthSessionBridge from '@/components/AuthSessionBridge';
 import CadenceWorkspace, {
   type AllowedEmailEntry,
   type AnnouncementItem,
+  type BatchItem,
   type LegacyNoteItem,
   type Piece,
   type PracticeLog,
@@ -50,7 +51,7 @@ async function CadenceDataLoader() {
   const typedProfile = profile as Profile;
 
   const [
-    { data: batch },
+    { data: allBatches },
     { data: pieces },
     { data: logs },
     { data: legacyNotes },
@@ -61,9 +62,8 @@ async function CadenceDataLoader() {
   ] = await Promise.all([
     supabase
       .from('batches')
-      .select('id, label')
-      .eq('is_active', true)
-      .maybeSingle(),
+      .select('id, label, is_active')
+      .order('label', { ascending: false }),
     supabase
       .from('pieces')
       .select('*')
@@ -79,7 +79,7 @@ async function CadenceDataLoader() {
       .from('legacy_notes')
       .select('*')
       .order('created_at', { ascending: false })
-      .limit(30),
+      .limit(60),
     supabase
       .from('video_submissions')
       .select('*')
@@ -103,11 +103,16 @@ async function CadenceDataLoader() {
       : Promise.resolve({ data: [] as AllowedEmailEntry[] }),
   ]);
 
+  const typedBatches = (allBatches ?? []) as BatchItem[];
+  const activeBatch =
+    typedBatches.find((b) => b.is_active) ?? typedBatches[0] ?? null;
+
   return (
     <CadenceWorkspace
       profile={typedProfile}
-      batchLabel={batch?.label ?? 'AY 2026/27'}
-      activeBatchId={batch?.id ?? typedProfile.batch_id ?? null}
+      batchLabel={activeBatch?.label ?? 'AY 2026/27'}
+      activeBatchId={activeBatch?.id ?? typedProfile.batch_id ?? null}
+      batches={typedBatches}
       pieces={(pieces ?? []) as Piece[]}
       initialLogs={(logs ?? []) as PracticeLog[]}
       initialLegacyNotes={(legacyNotes ?? []) as LegacyNoteItem[]}
