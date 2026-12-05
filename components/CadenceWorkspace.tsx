@@ -127,7 +127,7 @@ const TAB_SUBTITLES: Record<TabId, string> = {
     'Practice Studio · Focused daily sessions, tempo discipline, and pitch calibration',
   scores:
     'Scores & Legacy · Annotated conductor errata and senior section notes',
-  hub: 'Section Hub · Section announcements and 60–90s passage feedback',
+  hub: 'Section Hub · Section announcements and 60-90s passage feedback',
   ai: 'AI Practice Planner · Structured tempo ladders and micro-goal routines',
   exco: 'EXCO Oversight · Band-wide readiness viewer and invite-only roster control',
 };
@@ -260,7 +260,6 @@ export default function CadenceWorkspace({
   const [activeTab, setActiveTab] = useState<TabId>('studio');
   const [viewRole, setViewRole] = useState<UserRole>(profile.role);
 
-  // Effective role drives UI permissions so EXCO can accurately preview Member & SL views
   const effectiveRole: UserRole =
     profile.role === 'exco' ? viewRole : profile.role;
 
@@ -309,7 +308,7 @@ export default function CadenceWorkspace({
   );
   const [freezeActive, setFreezeActive] = useState<boolean>(false);
 
-  // ==================== PRACTICE TIMER & REFLECTION MODAL ====================
+  // ==================== PRACTICE TIMER & LOCKED REFLECTION MODAL ====================
   const [selectedPieceId, setSelectedPieceId] = useState<string>(
     initialPieces[0]?.id ?? ''
   );
@@ -324,7 +323,6 @@ export default function CadenceWorkspace({
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
 
   const [saveModalOpen, setSaveModalOpen] = useState<boolean>(false);
-  const [modalDuration, setModalDuration] = useState<number>(25);
   const [modalPieceId, setModalPieceId] = useState<string>(
     initialPieces[0]?.id ?? ''
   );
@@ -333,6 +331,8 @@ export default function CadenceWorkspace({
   const [modalReflection, setModalReflection] = useState<string>('');
   const [modalNextFocus, setModalNextFocus] = useState<string>('');
   const [savingLog, setSavingLog] = useState<boolean>(false);
+
+  const verifiedMinutes = Math.floor(elapsedSeconds / 60);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -343,9 +343,15 @@ export default function CadenceWorkspace({
   }, [timerRunning]);
 
   function openSavePracticeModal() {
+    if (elapsedSeconds < 60) {
+      pushToast(
+        'Minimum 1 minute required',
+        'Run the practice timer for at least 1 minute before logging a session.',
+        'ochre'
+      );
+      return;
+    }
     setTimerRunning(false);
-    const trackedMins = Math.max(1, Math.round(elapsedSeconds / 60));
-    setModalDuration(elapsedSeconds >= 60 ? trackedMins : 25);
     setModalPieceId(selectedPieceId);
     setModalAgenda(agendaInput);
     setModalFeel('Steady Progress');
@@ -356,6 +362,16 @@ export default function CadenceWorkspace({
 
   async function handleConfirmSaveSession(e: React.FormEvent) {
     e.preventDefault();
+    const lockedDuration = Math.floor(elapsedSeconds / 60);
+    if (lockedDuration < 1) {
+      pushToast(
+        'Invalid duration',
+        'Practice timer must reach at least 1 minute.',
+        'crimson'
+      );
+      return;
+    }
+
     setSavingLog(true);
     const supabase = createClient();
 
@@ -364,7 +380,7 @@ export default function CadenceWorkspace({
       .insert({
         member_id: profile.id,
         piece_id: modalPieceId || null,
-        duration_minutes: modalDuration,
+        duration_minutes: lockedDuration,
         agenda: modalAgenda.trim() || 'Focused practice session',
         feel: modalFeel,
         reflection: modalReflection.trim() || null,
@@ -387,7 +403,7 @@ export default function CadenceWorkspace({
         setAgendaInput(modalNextFocus.trim());
       }
       pushToast(
-        `Saved ${modalDuration}-minute session`,
+        `Saved ${lockedDuration}-minute verified session`,
         'Your practice log and 7-day chart have been updated.',
         'sage'
       );
@@ -889,7 +905,7 @@ export default function CadenceWorkspace({
 
   // ==================== TAB 4: AI PRACTICE PLANNER ====================
   const [aiMinutes, setAiMinutes] = useState<number>(30);
-  const [aiBars, setAiBars] = useState<string>('mm. 42–58');
+  const [aiBars, setAiBars] = useState<string>('mm. 42-58');
   const [aiChallenge, setAiChallenge] = useState<string>(
     'Clean 16th-note articulation and pitch center across register shifts'
   );
@@ -904,7 +920,7 @@ export default function CadenceWorkspace({
     {
       block: '2. Slow Articulation Isolation (65% Tempo)',
       mins: 10,
-      detail: `Loop mm. 42–58 at 72 BPM with subdivisions on; keep fingers close and airstream steady.`,
+      detail: `Loop mm. 42-58 at 72 BPM with subdivisions on; keep fingers close and airstream steady.`,
     },
     {
       block: '3. Incremental Tempo Ladder',
@@ -914,7 +930,7 @@ export default function CadenceWorkspace({
     {
       block: '4. Musical Context Run-Through',
       mins: 5,
-      detail: `Play 4 bars before through 4 bars after mm. 42–58 at performance dynamic contour.`,
+      detail: `Play 4 bars before through 4 bars after mm. 42-58 at performance dynamic contour.`,
     },
   ]);
 
@@ -1141,10 +1157,10 @@ export default function CadenceWorkspace({
             <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between bg-[#F0EFEA]/60">
               <div>
                 <h3 className="text-base font-semibold text-[#1F2937]">
-                  Confirm &amp; Reflect on Practice
+                  Log &amp; Reflect on Practice
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-0.5">
-                  Verify your logged duration and capture what to focus on next.
+                  Session duration is locked directly from your active timer.
                 </p>
               </div>
               <button
@@ -1158,24 +1174,32 @@ export default function CadenceWorkspace({
 
             <form onSubmit={handleConfirmSaveSession} className="p-6 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#1F2937] mb-1">
-                    Duration (mins)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={360}
-                    required
-                    value={modalDuration}
-                    onChange={(e) => setModalDuration(Number(e.target.value))}
-                    className="w-full font-mono tabular-nums bg-white border border-gray-300 rounded-xl px-3 py-2 text-sm text-[#1F2937] focus:outline-none focus:ring-2 focus:ring-[#800000]/20 focus:border-[#800000]"
-                  />
-                  <p className="text-[11px] font-mono text-[#6B7280] mt-1">
-                    Tracked: {formatClock(elapsedSeconds).slice(3)}
+                <div className="rounded-xl border border-[#BBF7D0] bg-[#ECFDF5] px-3.5 py-2.5 flex flex-col justify-center">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-[#2E6F5E]">
+                      Verified Time
+                    </span>
+                    <svg
+                      className="w-3.5 h-3.5 text-[#2E6F5E]"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <rect x="3" y="11" width="18" height="11" rx="2" />
+                      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                    </svg>
+                  </div>
+                  <div className="font-mono tabular-nums text-lg font-bold text-[#1F2937] mt-0.5">
+                    {verifiedMinutes} {verifiedMinutes === 1 ? 'min' : 'mins'}
+                  </div>
+                  <p className="text-[10px] font-mono tabular-nums text-[#2E6F5E]">
+                    Timer: {formatClock(elapsedSeconds)}
                   </p>
                 </div>
-                <div className="sm:col-span-2">
+
+                <div className="sm:col-span-2 flex flex-col justify-center">
                   <label className="block text-xs font-medium text-[#1F2937] mb-1">
                     Repertoire Piece
                   </label>
@@ -1187,7 +1211,7 @@ export default function CadenceWorkspace({
                     <option value="">General Warmup / Technical Studies</option>
                     {pieces.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.title} — {p.composer}
+                        {p.title} ({p.composer})
                       </option>
                     ))}
                   </select>
@@ -1238,26 +1262,26 @@ export default function CadenceWorkspace({
 
               <div>
                 <label className="block text-xs font-medium text-[#1F2937] mb-1">
-                  Practice Reflection — What went well, and what felt challenging?
+                  Practice Reflection: What went well, and what felt challenging?
                 </label>
                 <textarea
                   rows={3}
                   value={modalReflection}
                   onChange={(e) => setModalReflection(e.target.value)}
-                  placeholder="e.g., Tone felt centered in the chalumeau register, though 16th-note transitions tightened above 96 BPM."
+                  placeholder="e.g., Tone felt centered in the lower register, though 16th-note transitions tightened above 96 BPM."
                   className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-sm text-[#1F2937] placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#800000]/20 focus:border-[#800000]"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-[#1F2937] mb-1">
-                  Next Session Focus — What should you work on next?
+                  Next Session Focus: What should you work on next?
                 </label>
                 <textarea
                   rows={2}
                   value={modalNextFocus}
                   onChange={(e) => setModalNextFocus(e.target.value)}
-                  placeholder="e.g., Bars 42–58 at 80 BPM with metronome on 8th notes."
+                  placeholder="e.g., Bars 42-58 at 80 BPM with metronome on 8th notes."
                   className="w-full bg-white border border-gray-300 rounded-xl px-3 py-2 text-sm text-[#1F2937] placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#800000]/20 focus:border-[#800000]"
                 />
               </div>
@@ -1268,14 +1292,16 @@ export default function CadenceWorkspace({
                   onClick={() => setSaveModalOpen(false)}
                   className="px-4 py-2.5 rounded-xl text-xs font-medium text-[#6B7280] hover:text-[#1F2937] bg-white border border-gray-300 hover:bg-[#F0EFEA] transition-colors cursor-pointer"
                 >
-                  Cancel
+                  Resume Timer
                 </button>
                 <button
                   type="submit"
                   disabled={savingLog}
                   className="px-5 py-2.5 rounded-xl text-xs font-semibold text-white bg-[#800000] hover:bg-[#550000] transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  {savingLog ? 'Saving...' : 'Confirm & Save Session'}
+                  {savingLog
+                    ? 'Saving...'
+                    : `Save ${verifiedMinutes}-Min Session`}
                 </button>
               </div>
             </form>
@@ -1294,7 +1320,7 @@ export default function CadenceWorkspace({
             <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between bg-[#F0EFEA]/60">
               <div>
                 <h3 className="text-base font-semibold text-[#1F2937]">
-                  {scorePreviewPiece.title} — Annotated Excerpt
+                  {scorePreviewPiece.title}: Annotated Excerpt
                 </h3>
                 <p className="text-xs text-[#6B7280] mt-0.5">
                   {scorePreviewPiece.composer} · Conductor &amp; Section Leader
@@ -1468,9 +1494,11 @@ export default function CadenceWorkspace({
                       }
                       className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs font-medium"
                     >
-                      <option value="approved">Approved — Ready for Rehearsal</option>
+                      <option value="approved">
+                        Approved: Ready for Rehearsal
+                      </option>
                       <option value="needs_work">
-                        Needs Work — Resubmit Passage
+                        Needs Work: Resubmit Passage
                       </option>
                     </select>
                     <textarea
@@ -1705,7 +1733,7 @@ export default function CadenceWorkspace({
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-sm sm:text-base font-bold text-[#1F2937] tracking-tight">
-                      Cadence — VJC Symphonic Band
+                      Cadence · VJC Symphonic Band
                     </h2>
                     <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#F9ECEC] text-[#800000] border border-[#E2BDBD]">
                       {batchLabel}
@@ -1800,8 +1828,8 @@ export default function CadenceWorkspace({
                       </span>
                     </div>
                     <p className="text-xs text-[#6B7280] mt-0.5">
-                      Focus on quality reps and protect your embouchure—use a
-                      Streak Freeze on rest or exam days.
+                      Focus on quality reps and protect your embouchure, or use
+                      a Streak Freeze on rest or exam days.
                     </p>
                   </div>
                 </div>
@@ -1830,7 +1858,7 @@ export default function CadenceWorkspace({
                         </h3>
                         <p className="text-xs text-[#6B7280]">
                           Set a micro-goal before starting, then save &amp;
-                          reflect when finished
+                          reflect after 1 minute
                         </p>
                       </div>
                       <span
@@ -1865,7 +1893,7 @@ export default function CadenceWorkspace({
                           )}
                           {pieces.map((piece) => (
                             <option key={piece.id} value={piece.id}>
-                              {piece.title} — {piece.composer}
+                              {piece.title} ({piece.composer})
                             </option>
                           ))}
                         </select>
@@ -1911,14 +1939,18 @@ export default function CadenceWorkspace({
                       </button>
                       <button
                         onClick={openSavePracticeModal}
-                        className="px-4 py-2.5 rounded-xl font-semibold text-sm bg-[#ECFDF5] hover:bg-emerald-100/80 text-[#2E6F5E] border border-[#BBF7D0] transition-colors cursor-pointer"
+                        className={`px-4 py-2.5 rounded-xl font-semibold text-sm border transition-colors cursor-pointer ${
+                          elapsedSeconds >= 60
+                            ? 'bg-[#ECFDF5] hover:bg-emerald-100/80 text-[#2E6F5E] border-[#BBF7D0]'
+                            : 'bg-gray-50 text-gray-400 border-gray-200'
+                        }`}
                       >
                         Save Practice
                       </button>
                     </div>
                     <p className="text-[11px] text-[#6B7280] mt-3 text-center">
-                      Click <strong>Save Practice</strong> anytime to confirm
-                      duration and log a reflection.
+                      Tracked duration is locked automatically into your
+                      reflection log (minimum 1 minute).
                     </p>
                   </div>
 
@@ -2111,7 +2143,7 @@ export default function CadenceWorkspace({
                         aria-label="Decrease BPM"
                         className="w-10 h-10 rounded-xl bg-white hover:bg-[#F0EFEA] border border-gray-300 text-lg font-medium text-[#1F2937] cursor-pointer"
                       >
-                        −
+                        -
                       </button>
                       <div className="text-center">
                         <div className="font-mono tabular-nums text-4xl font-bold text-[#1F2937] leading-none">
@@ -2231,7 +2263,7 @@ export default function CadenceWorkspace({
                         />
                       </div>
                       <div className="flex justify-between text-[10px] font-mono tabular-nums text-[#6B7280] mt-1.5">
-                        <span>−50¢ Flat</span>
+                        <span>-50¢ Flat</span>
                         <span className="font-semibold text-[#1F2937]">
                           {tunerCents > 0 ? `+${tunerCents}¢` : `${tunerCents}¢`}
                         </span>
@@ -2392,7 +2424,7 @@ export default function CadenceWorkspace({
                     />
                     <input
                       type="text"
-                      placeholder="Weekly Focus (e.g. mm. 42–58)"
+                      placeholder="Weekly Focus (e.g. mm. 42-58)"
                       value={newPieceFocus}
                       onChange={(e) => setNewPieceFocus(e.target.value)}
                       className="rounded-xl border border-gray-300 px-3 py-2 text-xs"
@@ -2497,7 +2529,7 @@ export default function CadenceWorkspace({
                     <input
                       type="text"
                       required
-                      placeholder="Bar Range (e.g. mm. 42–58)"
+                      placeholder="Bar Range (e.g. mm. 42-58)"
                       value={legacyBarRange}
                       onChange={(e) => setLegacyBarRange(e.target.value)}
                       className="rounded-xl border border-gray-300 px-3 py-2 text-xs font-mono"
@@ -2613,7 +2645,7 @@ export default function CadenceWorkspace({
               <div className="lg:col-span-7 bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-6 space-y-4">
                 <div>
                   <h3 className="text-base font-semibold text-[#1F2937]">
-                    60–90s Passage Check-Ins
+                    60-90s Passage Check-Ins
                   </h3>
                   <p className="text-xs text-[#6B7280]">
                     Submit a YouTube or Google Drive clip for Section Leader
@@ -2639,7 +2671,7 @@ export default function CadenceWorkspace({
                   <input
                     type="text"
                     required
-                    placeholder="Bar Range (e.g. mm. 42–58)"
+                    placeholder="Bar Range (e.g. mm. 42-58)"
                     value={subBarRange}
                     onChange={(e) => setSubBarRange(e.target.value)}
                     className="rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs font-mono"
@@ -3017,7 +3049,7 @@ export default function CadenceWorkspace({
                               {entry.assigned_instrument}
                             </td>
                             <td className="py-2.5 pr-4 text-[#6B7280]">
-                              {entry.assigned_exco_title || '—'}
+                              {entry.assigned_exco_title || '-'}
                             </td>
                             <td className="py-2.5 pr-4">
                               <select

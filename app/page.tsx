@@ -124,7 +124,7 @@ export default function HomePage() {
     <Suspense
       fallback={
         <div className="min-h-screen bg-[#F7F7F5] flex items-center justify-center text-sm font-medium text-[#800000]">
-          Loading Cadence — VJC Symphonic Band...
+          Loading Cadence - VJC Symphonic Band...
         </div>
       }
     >

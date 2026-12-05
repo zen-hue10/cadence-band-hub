@@ -15,7 +15,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Cadence — VJC Symphonic Band Hub',
+  title: 'Cadence - VJC Symphonic Band Hub',
   description:
     'Focused daily practice studio, annotated scores, legacy archive, and section hub.',
 };
