@@ -132,12 +132,15 @@ const TAB_SUBTITLES: Record<TabId, string> = {
   exco: 'EXCO Oversight · Band-wide readiness viewer and invite-only roster control',
 };
 
+// Concert pitch reference calibrated to A4 = 442 Hz
+const A4_REFERENCE_HZ = 442;
+
 const CONCERT_DRONES = [
-  { note: 'B♭', freq: 233.08 },
-  { note: 'F', freq: 174.61 },
-  { note: 'C', freq: 261.63 },
-  { note: 'E♭', freq: 311.13 },
-  { note: 'A', freq: 220.0 },
+  { note: 'B♭', freq: 234.14 },
+  { note: 'F', freq: 175.41 },
+  { note: 'C', freq: 262.81 },
+  { note: 'E♭', freq: 312.54 },
+  { note: 'A', freq: 221.0 },
 ];
 
 const NOTE_STRINGS = [
@@ -257,6 +260,10 @@ export default function CadenceWorkspace({
   const [activeTab, setActiveTab] = useState<TabId>('studio');
   const [viewRole, setViewRole] = useState<UserRole>(profile.role);
 
+  // Effective role drives UI permissions so EXCO can accurately preview Member & SL views
+  const effectiveRole: UserRole =
+    profile.role === 'exco' ? viewRole : profile.role;
+
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const pushToast = useCallback(
     (
@@ -272,6 +279,19 @@ export default function CadenceWorkspace({
     },
     []
   );
+
+  function handleRolePreviewChange(nextRole: UserRole) {
+    setViewRole(nextRole);
+    if (nextRole !== 'exco' && activeTab === 'exco') {
+      setActiveTab('studio');
+    }
+    pushToast(
+      `Viewing as ${ROLE_LABELS[nextRole]}`,
+      nextRole === 'exco'
+        ? 'Full EXCO controls restored.'
+        : 'Previewing workspace permissions for this role.'
+    );
+  }
 
   const [pieces, setPieces] = useState<Piece[]>(initialPieces);
   const [logs, setLogs] = useState<PracticeLog[]>(initialLogs);
@@ -404,9 +424,10 @@ export default function CadenceWorkspace({
     );
   }
 
-  // ==================== WEB AUDIO METRONOME ====================
+  // ==================== WEB AUDIO METRONOME WITH VOLUME ====================
   const [bpm, setBpm] = useState<number>(108);
   const [beatsPerBar, setBeatsPerBar] = useState<number>(4);
+  const [metroVolume, setMetroVolume] = useState<number>(0.7);
   const [metroRunning, setMetroRunning] = useState<boolean>(false);
   const [currentBeat, setCurrentBeat] = useState<number>(-1);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -414,6 +435,11 @@ export default function CadenceWorkspace({
   const nextNoteTimeRef = useRef<number>(0);
   const beatIndexRef = useRef<number>(0);
   const tapTimesRef = useRef<number[]>([]);
+  const metroVolumeRef = useRef<number>(0.7);
+
+  useEffect(() => {
+    metroVolumeRef.current = metroVolume;
+  }, [metroVolume]);
 
   const ensureAudioContext = useCallback(() => {
     if (!audioCtxRef.current && typeof window !== 'undefined') {
@@ -447,13 +473,14 @@ export default function CadenceWorkspace({
         const beat = beatIndexRef.current % beatsPerBar;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
+        const vol = metroVolumeRef.current;
+        const peakGain =
+          vol <= 0.01 ? 0.0001 : beat === 0 ? vol * 0.42 : vol * 0.24;
+
         osc.frequency.value = beat === 0 ? 1046.5 : 784.0;
-        gain.gain.setValueAtTime(
-          beat === 0 ? 0.28 : 0.16,
-          nextNoteTimeRef.current
-        );
+        gain.gain.setValueAtTime(peakGain, nextNoteTimeRef.current);
         gain.gain.exponentialRampToValueAtTime(
-          0.001,
+          0.0001,
           nextNoteTimeRef.current + 0.045
         );
         osc.connect(gain);
@@ -498,13 +525,13 @@ export default function CadenceWorkspace({
     }
   }
 
-  // ==================== CHROMATIC TUNER & PITCH DRONES ====================
+  // ==================== CHROMATIC TUNER & PITCH DRONES (A4 = 442 HZ) ====================
   const [micActive, setMicActive] = useState<boolean>(false);
   const [tunerNote, setTunerNote] = useState<string>('--');
   const [tunerHz, setTunerHz] = useState<string>('0.0 Hz');
   const [tunerCents, setTunerCents] = useState<number>(0);
   const [tunerMsg, setTunerMsg] = useState<string>(
-    'Enable microphone for live pitch detection or toggle a Concert Drone below.'
+    'Enable microphone for live pitch detection or toggle a 442 Hz Concert Drone below.'
   );
   const micStreamRef = useRef<MediaStream | null>(null);
   const tunerRafRef = useRef<number | null>(null);
@@ -539,13 +566,14 @@ export default function CadenceWorkspace({
 
       const buffer = new Float32Array(analyser.fftSize);
       setMicActive(true);
-      setTunerMsg('Listening · Play a sustained concert tone');
+      setTunerMsg('Listening · Play a sustained tone (A4 = 442 Hz)');
 
       const updatePitch = () => {
         analyser.getFloatTimeDomainData(buffer);
         const freq = autoCorrelate(buffer, ctx.sampleRate);
         if (freq > 55 && freq < 1400) {
-          const noteNum = 12 * (Math.log(freq / 440) / Math.log(2)) + 69;
+          const noteNum =
+            12 * (Math.log(freq / A4_REFERENCE_HZ) / Math.log(2)) + 69;
           const rounded = Math.round(noteNum);
           const cents = Math.max(
             -50,
@@ -840,7 +868,7 @@ export default function CadenceWorkspace({
       .from('announcements')
       .insert({
         author_id: profile.id,
-        target_section: profile.role === 'exco' ? null : profile.section,
+        target_section: effectiveRole === 'exco' ? null : profile.section,
         title: annTitle.trim(),
         body: annBody.trim(),
       })
@@ -869,9 +897,9 @@ export default function CadenceWorkspace({
     { block: string; mins: number; detail: string }[]
   >([
     {
-      block: '1. Tone & Pitch Centering',
+      block: '1. Tone & Pitch Centering (A4 = 442 Hz)',
       mins: 6,
-      detail: `Sustained concert B♭ & F drones on ${profile.instrument}; match intonation before playing written passages.`,
+      detail: `Sustained concert B♭ & F drones on ${profile.instrument}; match 442 Hz intonation before playing written passages.`,
     },
     {
       block: '2. Slow Articulation Isolation (65% Tempo)',
@@ -904,7 +932,7 @@ export default function CadenceWorkspace({
 
     setAiPlan([
       {
-        block: '1. Warm-Up & Drone Calibration',
+        block: '1. Warm-Up & 442 Hz Drone Calibration',
         mins: w,
         detail: `Concert B♭ & E♭ drones on ${profile.instrument}; focus on even tone onset and dynamic taper.`,
       },
@@ -1013,6 +1041,38 @@ export default function CadenceWorkspace({
       )
     );
     pushToast('Role updated', `${email} → ${ROLE_LABELS[newRole]}`, 'sage');
+  }
+
+  async function handleRemoveAllowlistMember(email: string) {
+    if (email.toLowerCase() === profile.email.toLowerCase()) {
+      pushToast(
+        'Cannot remove your own EXCO account',
+        'Ask another EXCO member if you need to transfer ownership.',
+        'ochre'
+      );
+      return;
+    }
+
+    setRosterBusy(true);
+    const supabase = createClient();
+    const { error } = await supabase
+      .from('allowed_emails')
+      .delete()
+      .eq('email', email);
+
+    if (error) {
+      pushToast('Could not remove member', error.message, 'crimson');
+      setRosterBusy(false);
+      return;
+    }
+
+    setAllowlist((prev) => prev.filter((item) => item.email !== email));
+    pushToast(
+      'Removed from allowlist',
+      `${email} can no longer sign in unless re-invited.`,
+      'sage'
+    );
+    setRosterBusy(false);
   }
 
   async function handleSignOut() {
@@ -1317,7 +1377,7 @@ export default function CadenceWorkspace({
                     p sub. → cresc. poco a poco (stagger breath before m. 46)
                   </text>
                   <text x="330" y="18" fill="#800020" fontSize="11" fontWeight="600">
-                    ! Watch 5th partial tuning on sustained D5
+                    ! Watch 5th partial tuning on sustained D5 (A4 = 442 Hz)
                   </text>
                 </svg>
               </div>
@@ -1392,7 +1452,7 @@ export default function CadenceWorkspace({
                 </div>
               )}
 
-              {profile.role === 'section_leader' &&
+              {effectiveRole === 'section_leader' &&
                 profile.section === videoModalItem.section && (
                   <form
                     onSubmit={handleEvaluateVideo}
@@ -1540,7 +1600,7 @@ export default function CadenceWorkspace({
             <span>AI Practice Planner</span>
           </button>
 
-          {profile.role === 'exco' && (
+          {effectiveRole === 'exco' && (
             <button
               onClick={() => setActiveTab('exco')}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
@@ -1591,7 +1651,7 @@ export default function CadenceWorkspace({
                   {profile.full_name}
                 </div>
                 <div className="text-xs text-[#6B7280] truncate">
-                  {profile.instrument} · {ROLE_LABELS[profile.role]}
+                  {profile.instrument} · {ROLE_LABELS[effectiveRole]}
                 </div>
               </div>
             </div>
@@ -1613,7 +1673,7 @@ export default function CadenceWorkspace({
             { id: 'scores', label: 'Scores' },
             { id: 'hub', label: 'Section' },
             { id: 'ai', label: 'AI Plan' },
-            ...(profile.role === 'exco'
+            ...(effectiveRole === 'exco'
               ? [{ id: 'exco' as TabId, label: 'EXCO' }]
               : []),
           ] as { id: TabId; label: string }[]
@@ -1679,7 +1739,7 @@ export default function CadenceWorkspace({
                   ).map((pill) => (
                     <button
                       key={pill.id}
-                      onClick={() => setViewRole(pill.id)}
+                      onClick={() => handleRolePreviewChange(pill.id)}
                       className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
                         viewRole === pill.id
                           ? 'bg-white text-[#800000] font-semibold shadow-xs'
@@ -1697,9 +1757,11 @@ export default function CadenceWorkspace({
                   {profile.full_name} · {profile.instrument}
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#F9ECEC] text-[#800000] border border-[#E2BDBD] shrink-0">
-                  {profile.exco_title
-                    ? `${ROLE_LABELS[profile.role]} · ${profile.exco_title}`
-                    : ROLE_LABELS[profile.role]}
+                  {profile.role === 'exco' && effectiveRole !== 'exco'
+                    ? `Preview: ${ROLE_LABELS[effectiveRole]}`
+                    : profile.exco_title
+                    ? `${ROLE_LABELS[effectiveRole]} · ${profile.exco_title}`
+                    : ROLE_LABELS[effectiveRole]}
                 </span>
                 <button
                   onClick={handleSignOut}
@@ -2076,8 +2138,32 @@ export default function CadenceWorkspace({
                       value={bpm}
                       onChange={(e) => setBpm(Number(e.target.value))}
                       aria-label="Tempo BPM"
-                      className="w-full mb-5"
+                      className="w-full mb-4"
                     />
+
+                    {/* Metronome Volume Control */}
+                    <div className="flex items-center justify-between mb-4">
+                      <span className="text-xs font-medium text-[#6B7280]">
+                        Click Volume
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-mono tabular-nums text-[#6B7280]">
+                          {Math.round(metroVolume * 100)}%
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={metroVolume}
+                          onChange={(e) =>
+                            setMetroVolume(Number(e.target.value))
+                          }
+                          aria-label="Metronome Volume"
+                          className="w-24"
+                        />
+                      </div>
+                    </div>
 
                     <div className="grid grid-cols-2 gap-2.5">
                       <button
@@ -2101,7 +2187,7 @@ export default function CadenceWorkspace({
                     </div>
                   </div>
 
-                  {/* CHROMATIC TUNER & CONCERT PITCH DRONES */}
+                  {/* CHROMATIC TUNER & CONCERT PITCH DRONES (442 HZ) */}
                   <div className="bg-white border border-gray-200 rounded-2xl shadow-[0_1px_2px_rgba(15,23,42,0.04)] p-5 sm:p-6">
                     <div className="flex items-center justify-between mb-4">
                       <div>
@@ -2109,7 +2195,7 @@ export default function CadenceWorkspace({
                           Tuner &amp; Pitch Drones
                         </h3>
                         <p className="text-xs text-[#6B7280]">
-                          A4 = 440 Hz Concert Reference
+                          A4 = 442 Hz Concert Reference
                         </p>
                       </div>
                       <button
@@ -2159,7 +2245,7 @@ export default function CadenceWorkspace({
                     <div>
                       <div className="flex items-center justify-between mb-2">
                         <span className="text-xs font-medium text-[#6B7280]">
-                          Concert Pitch Drones
+                          Concert Pitch Drones (442 Hz)
                         </span>
                         <div className="flex items-center gap-2">
                           <span className="text-[11px] text-[#6B7280]">
@@ -2283,7 +2369,7 @@ export default function CadenceWorkspace({
                   </div>
                 )}
 
-                {profile.role === 'exco' && (
+                {effectiveRole === 'exco' && (
                   <form
                     onSubmit={handleAddPiece}
                     className="mt-6 pt-5 border-t border-gray-200 grid grid-cols-1 sm:grid-cols-5 gap-3"
@@ -2391,8 +2477,8 @@ export default function CadenceWorkspace({
                   </div>
                 )}
 
-                {(profile.role === 'section_leader' ||
-                  profile.role === 'exco') && (
+                {(effectiveRole === 'section_leader' ||
+                  effectiveRole === 'exco') && (
                   <form
                     onSubmit={handleAddLegacyNote}
                     className="pt-4 border-t border-gray-200 grid grid-cols-1 sm:grid-cols-4 gap-3"
@@ -2488,8 +2574,8 @@ export default function CadenceWorkspace({
                   </div>
                 )}
 
-                {(profile.role === 'exco' ||
-                  profile.role === 'section_leader') && (
+                {(effectiveRole === 'exco' ||
+                  effectiveRole === 'section_leader') && (
                   <form
                     onSubmit={handlePostAnnouncement}
                     className="pt-4 border-t border-gray-200 space-y-2.5"
@@ -2515,7 +2601,7 @@ export default function CadenceWorkspace({
                       className="w-full rounded-xl bg-[#800000] hover:bg-[#550000] text-white py-2 text-xs font-semibold cursor-pointer"
                     >
                       Post{' '}
-                      {profile.role === 'exco'
+                      {effectiveRole === 'exco'
                         ? 'Band-Wide Notice'
                         : `${profile.section} Notice`}
                     </button>
@@ -2785,7 +2871,7 @@ export default function CadenceWorkspace({
           {/* ================================================================= */}
           {/* TAB 5: EXCO OVERSIGHT & INVITE-ONLY ALLOWLIST                     */}
           {/* ================================================================= */}
-          {activeTab === 'exco' && profile.role === 'exco' && (
+          {activeTab === 'exco' && effectiveRole === 'exco' && (
             <section className="tab-fade space-y-6">
               {/* Section Readiness Summary */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -2910,45 +2996,72 @@ export default function CadenceWorkspace({
                         <th className="py-2.5 pr-4">Section</th>
                         <th className="py-2.5 pr-4">Instrument</th>
                         <th className="py-2.5 pr-4">EXCO Title</th>
-                        <th className="py-2.5">Assigned Role</th>
+                        <th className="py-2.5 pr-4">Assigned Role</th>
+                        <th className="py-2.5 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200">
-                      {allowlist.map((entry) => (
-                        <tr key={entry.email}>
-                          <td className="py-2.5 pr-4 font-mono font-medium text-[#1F2937]">
-                            {entry.email}
-                          </td>
-                          <td className="py-2.5 pr-4 text-[#6B7280]">
-                            {entry.assigned_section}
-                          </td>
-                          <td className="py-2.5 pr-4 text-[#6B7280]">
-                            {entry.assigned_instrument}
-                          </td>
-                          <td className="py-2.5 pr-4 text-[#6B7280]">
-                            {entry.assigned_exco_title || '—'}
-                          </td>
-                          <td className="py-2.5">
-                            <select
-                              value={entry.assigned_role}
-                              onChange={(e) =>
-                                handleChangeRole(
-                                  entry.email,
-                                  e.target.value as UserRole
-                                )
-                              }
-                              className="rounded-lg border border-gray-300 bg-[#F7F7F5] px-2.5 py-1 text-xs font-semibold text-[#800000]"
-                            >
-                              <option value="member">Member</option>
-                              <option value="section_leader">
-                                Section Leader
-                              </option>
-                              <option value="exco">EXCO</option>
-                              <option value="alumni">Alumni</option>
-                            </select>
-                          </td>
-                        </tr>
-                      ))}
+                      {allowlist.map((entry) => {
+                        const isSelf =
+                          entry.email.toLowerCase() ===
+                          profile.email.toLowerCase();
+                        return (
+                          <tr key={entry.email}>
+                            <td className="py-2.5 pr-4 font-mono font-medium text-[#1F2937]">
+                              {entry.email}
+                            </td>
+                            <td className="py-2.5 pr-4 text-[#6B7280]">
+                              {entry.assigned_section}
+                            </td>
+                            <td className="py-2.5 pr-4 text-[#6B7280]">
+                              {entry.assigned_instrument}
+                            </td>
+                            <td className="py-2.5 pr-4 text-[#6B7280]">
+                              {entry.assigned_exco_title || '—'}
+                            </td>
+                            <td className="py-2.5 pr-4">
+                              <select
+                                value={entry.assigned_role}
+                                onChange={(e) =>
+                                  handleChangeRole(
+                                    entry.email,
+                                    e.target.value as UserRole
+                                  )
+                                }
+                                className="rounded-lg border border-gray-300 bg-[#F7F7F5] px-2.5 py-1 text-xs font-semibold text-[#800000]"
+                              >
+                                <option value="member">Member</option>
+                                <option value="section_leader">
+                                  Section Leader
+                                </option>
+                                <option value="exco">EXCO</option>
+                                <option value="alumni">Alumni</option>
+                              </select>
+                            </td>
+                            <td className="py-2.5 text-right">
+                              <button
+                                type="button"
+                                disabled={isSelf || rosterBusy}
+                                onClick={() =>
+                                  handleRemoveAllowlistMember(entry.email)
+                                }
+                                title={
+                                  isSelf
+                                    ? 'You cannot remove your own EXCO account'
+                                    : `Remove ${entry.email} from allowlist`
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                                  isSelf
+                                    ? 'border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed'
+                                    : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] hover:bg-red-100 cursor-pointer'
+                                }`}
+                              >
+                                {isSelf ? 'Current EXCO' : 'Remove'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
