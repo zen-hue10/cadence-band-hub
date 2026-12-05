@@ -3,9 +3,12 @@ import { createClient } from '@/lib/supabase/server';
 import AuthSessionBridge from '@/components/AuthSessionBridge';
 import CadenceWorkspace, {
   type AllowedEmailEntry,
+  type AnnouncementItem,
+  type LegacyNoteItem,
   type Piece,
   type PracticeLog,
   type Profile,
+  type VideoSubmissionItem,
 } from '@/components/CadenceWorkspace';
 
 async function CadenceDataLoader() {
@@ -39,35 +42,78 @@ async function CadenceDataLoader() {
   if (!profile) {
     const reason = profileError
       ? `Profile lookup error (${profileError.code ?? 'DB'}): ${profileError.message}`
-      : `Signed in as ${user.email} (ID: ${user.id}), but no matching row was found in allowed_emails or profiles.`;
+      : `Signed in as ${user.email}, but no matching row was found in allowed_emails or profiles.`;
 
     return <AuthSessionBridge forceSignOutError={reason} />;
   }
 
   const typedProfile = profile as Profile;
 
-  const [{ data: pieces }, { data: logs }, { data: allowlist }] =
-    await Promise.all([
-      supabase.from('pieces').select('*').eq('status', 'active'),
-      supabase
-        .from('practice_logs')
-        .select('*')
-        .eq('member_id', user.id)
-        .order('created_at', { ascending: false })
-        .limit(5),
-      typedProfile.role === 'exco'
-        ? supabase
-            .from('allowed_emails')
-            .select('*')
-            .order('created_at', { ascending: false })
-        : Promise.resolve({ data: [] as AllowedEmailEntry[] }),
-    ]);
+  const [
+    { data: batch },
+    { data: pieces },
+    { data: logs },
+    { data: legacyNotes },
+    { data: videos },
+    { data: announcements },
+    { data: rosterProfiles },
+    { data: allowlist },
+  ] = await Promise.all([
+    supabase
+      .from('batches')
+      .select('id, label')
+      .eq('is_active', true)
+      .maybeSingle(),
+    supabase
+      .from('pieces')
+      .select('*')
+      .neq('status', 'archived')
+      .order('created_at', { ascending: false }),
+    supabase
+      .from('practice_logs')
+      .select('*')
+      .order('practiced_on', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(50),
+    supabase
+      .from('legacy_notes')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(30),
+    supabase
+      .from('video_submissions')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(30),
+    supabase
+      .from('announcements')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(20),
+    supabase
+      .from('profiles')
+      .select(
+        'id, full_name, email, role, section, instrument, exco_title, streak_count, streak_freezes, batch_id'
+      ),
+    typedProfile.role === 'exco'
+      ? supabase
+          .from('allowed_emails')
+          .select('*')
+          .order('created_at', { ascending: false })
+      : Promise.resolve({ data: [] as AllowedEmailEntry[] }),
+  ]);
 
   return (
     <CadenceWorkspace
       profile={typedProfile}
+      batchLabel={batch?.label ?? 'AY 2026/27'}
+      activeBatchId={batch?.id ?? typedProfile.batch_id ?? null}
       pieces={(pieces ?? []) as Piece[]}
       initialLogs={(logs ?? []) as PracticeLog[]}
+      initialLegacyNotes={(legacyNotes ?? []) as LegacyNoteItem[]}
+      initialVideos={(videos ?? []) as VideoSubmissionItem[]}
+      initialAnnouncements={(announcements ?? []) as AnnouncementItem[]}
+      rosterProfiles={(rosterProfiles ?? []) as Profile[]}
       initialAllowlist={(allowlist ?? []) as AllowedEmailEntry[]}
     />
   );
@@ -77,8 +123,8 @@ export default function HomePage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center text-sm font-medium text-[#800000]">
-          Loading Cadence Practice Room...
+        <div className="min-h-screen bg-[#F7F7F5] flex items-center justify-center text-sm font-medium text-[#800000]">
+          Loading Cadence — VJC Symphonic Band...
         </div>
       }
     >
