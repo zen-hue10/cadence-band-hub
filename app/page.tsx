@@ -77,7 +77,7 @@ export default function HomePage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center text-sm font-medium text-[#1B365D]">
+        <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center text-sm font-medium text-[#800000]">
           Loading Cadence Practice Room...
         </div>
       }

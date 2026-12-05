@@ -78,7 +78,7 @@ export default function AuthSessionBridge({
   }, [forceSignOutError, router]);
 
   return (
-    <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center text-sm font-medium text-[#1B365D]">
+    <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center text-sm font-medium text-[#800000]">
       Verifying band roster access...
     </div>
   );
